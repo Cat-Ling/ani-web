@@ -266,4 +266,56 @@ func TestUserSyncStoreAniSkipPrefsAndStatsMerge(t *testing.T) {
 	if merged2.AniSkip.Stats == nil || merged2.AniSkip.Stats.Skipped != 9 || merged2.AniSkip.Stats.TimeSavedSec != 450 || merged2.AniSkip.Stats.Submitted != 2 || merged2.AniSkip.Stats.Upvoted != 3 {
 		t.Fatalf("expected monotonic max stats merge, got %+v", merged2.AniSkip.Stats)
 	}
+
+	// Newer push with a different valid SubmitterID (e.g. logged-out ID then login) must NOT overwrite bound SubmitterID.
+	merged3, err := st.MergePrefs(101, history.UserPrefs{
+		UpdatedAt: 3000,
+		AniSkip: &history.AniSkipPrefs{
+			AutoSkip:    &autoOff,
+			SubmitterID: "11111111-2222-4333-8444-555555555555",
+			Stats: &history.AniSkipStats{
+				Skipped: 12,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("MergePrefs newer different UUID: %v", err)
+	}
+	if merged3.AniSkip == nil || merged3.AniSkip.SubmitterID != "c2cacbe5-4247-4ed7-bb64-28e780daf975" {
+		t.Fatalf("expected bound SubmitterID to remain immutable, got %+v", merged3.AniSkip)
+	}
+	if merged3.AniSkip.AutoSkip == nil || *merged3.AniSkip.AutoSkip {
+		t.Fatalf("expected newer AutoSkip=false applied, got %+v", merged3.AniSkip)
+	}
+	if merged3.AniSkip.Stats == nil || merged3.AniSkip.Stats.Skipped != 12 || merged3.AniSkip.Stats.TimeSavedSec != 450 {
+		t.Fatalf("expected monotonic stats preserved on immutable merge, got %+v", merged3.AniSkip.Stats)
+	}
+
+	// User with existing prefs but empty SubmitterID binds on first valid UUID, then locks it.
+	if _, err := st.MergePrefs(102, history.UserPrefs{
+		UpdatedAt: 1000,
+		AniSkip:   &history.AniSkipPrefs{AutoSkip: &autoOn},
+	}); err != nil {
+		t.Fatalf("MergePrefs user 102 seed: %v", err)
+	}
+	bound102, err := st.MergePrefs(102, history.UserPrefs{
+		UpdatedAt: 1100,
+		AniSkip:   &history.AniSkipPrefs{SubmitterID: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"},
+	})
+	if err != nil {
+		t.Fatalf("MergePrefs user 102 bind: %v", err)
+	}
+	if bound102.AniSkip == nil || bound102.AniSkip.SubmitterID != "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" {
+		t.Fatalf("expected user 102 first UUID bind, got %+v", bound102.AniSkip)
+	}
+	relock102, err := st.MergePrefs(102, history.UserPrefs{
+		UpdatedAt: 1200,
+		AniSkip:   &history.AniSkipPrefs{SubmitterID: "99999999-8888-4777-8666-555555555555"},
+	})
+	if err != nil {
+		t.Fatalf("MergePrefs user 102 relock attempt: %v", err)
+	}
+	if relock102.AniSkip == nil || relock102.AniSkip.SubmitterID != "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" {
+		t.Fatalf("expected user 102 bound UUID to remain locked, got %+v", relock102.AniSkip)
+	}
 }

@@ -517,10 +517,9 @@ func mergeAniSkipPrefs(cur, inc *AniSkipPrefs, overwriteSettings bool) *AniSkipP
 			}
 			maps.Copy(merged.Categories, inc.Categories)
 		}
-		if inc.SubmitterID != "" {
-			merged.SubmitterID = inc.SubmitterID
-		}
-	} else if merged.SubmitterID == "" && inc.SubmitterID != "" {
+	}
+	// SubmitterID is immutable once bound to an account; only bind when unset.
+	if merged.SubmitterID == "" && inc.SubmitterID != "" {
 		merged.SubmitterID = inc.SubmitterID
 	}
 

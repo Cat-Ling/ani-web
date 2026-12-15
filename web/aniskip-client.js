@@ -287,7 +287,7 @@
       showVoteOnOverlay: applyRemoteSettings && typeof remoteRaw.show_vote_on_overlay === 'boolean' ? remoteRaw.show_vote_on_overlay : local.showVoteOnOverlay,
       showUndoToast: applyRemoteSettings && typeof remoteRaw.show_undo_toast === 'boolean' ? remoteRaw.show_undo_toast : local.showUndoToast,
       showSubmitButton: applyRemoteSettings && typeof remoteRaw.show_submit_button === 'boolean' ? remoteRaw.show_submit_button : local.showSubmitButton,
-      submitterId: (applyRemoteSettings && remoteUuid) ? remoteUuid : (local.submitterId || remoteUuid || generateUUID()),
+      submitterId: remoteUuid || local.submitterId || generateUUID(),
       stats: mergedStats,
       votes: Object.assign({}, local.votes),
       updatedAt: Math.max(local.updatedAt, Number(remoteRaw.updated_at || 0) || 0),

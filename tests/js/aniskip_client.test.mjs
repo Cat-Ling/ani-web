@@ -159,6 +159,12 @@ test('mergeRemoteSettings keeps monotonic stats and respects applyRemoteSettings
 
   const localPriority = AniSkipClient.mergeRemoteSettings(local, remote, { applyRemoteSettings: false });
   assert.equal(localPriority.autoSkip, false);
-  assert.equal(localPriority.submitterId, local.submitterId);
+  assert.equal(localPriority.submitterId, 'c2cacbe5-4247-4ed7-bb64-28e780daf975');
   assert.deepEqual(localPriority.stats, { skipped: 5, time_saved_sec: 900, submitted: 4, upvoted: 2, downvoted: 2 });
+
+  const remoteNoId = AniSkipClient.mergeRemoteSettings(local, {
+    auto_skip: true,
+    stats: { skipped: 1 },
+  }, { applyRemoteSettings: true });
+  assert.equal(remoteNoId.submitterId, local.submitterId);
 });

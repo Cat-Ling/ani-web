@@ -519,6 +519,7 @@
     autoSkip: Boolean(initialAniSkip.autoSkip),
     aniskip: initialAniSkip,
     remoteHasAniSkip: false,
+    remoteHasAniSkipId: false,
     theaterMode: safeStorageGet(typeof localStorage !== 'undefined' ? localStorage : null, 'ani_web_theater') === '1',
     authenticated: false,
     csrfToken: '',
@@ -2309,11 +2310,13 @@
     }
   }
 
-  function applySyncedPlaybackPrefs(prefs) {
-    if (!prefs || typeof prefs !== 'object') return;
+  function applySyncedPlaybackPrefs(prefs, { forceRemote = false } = {}) {
+    const info = { localIsNewer: false, localStatsHigher: false, hadRemoteAniSkip: false, hadRemoteId: false };
+    if (!prefs || typeof prefs !== 'object') return info;
     const remoteTs = Number(prefs.updated_at || 0);
     const localTs = Number(localStorage.getItem(PREFS_UPDATED_KEY) || '0');
-    const localIsNewer = remoteTs > 0 && localTs > 0 && remoteTs < localTs;
+    const localIsNewer = !forceRemote && localTs > 0 && (remoteTs <= 0 || localTs > remoteTs);
+    info.localIsNewer = localIsNewer;
     try {
       if (!localIsNewer) {
         if (prefs.subtitle_pref && typeof prefs.subtitle_pref === 'object') {
@@ -2333,8 +2336,22 @@
         }
       }
       if (prefs.aniskip && typeof prefs.aniskip === 'object') {
+        info.hadRemoteAniSkip = true;
         state.remoteHasAniSkip = true;
         const client = typeof window !== 'undefined' ? window.AniSkipClient : null;
+        if (client && typeof client.isValidUUID === 'function') {
+          const remoteUuid = client.isValidUUID(prefs.aniskip.submitter_id)
+            ? String(prefs.aniskip.submitter_id).trim().toLowerCase()
+            : (client.isValidUUID(prefs.aniskip.submitterId) ? String(prefs.aniskip.submitterId).trim().toLowerCase() : '');
+          if (remoteUuid) {
+            info.hadRemoteId = true;
+            state.remoteHasAniSkipId = true;
+          }
+        }
+        const localStats = (state.aniskip && state.aniskip.stats) || {};
+        const rStats = (prefs.aniskip && prefs.aniskip.stats) || {};
+        info.localStatsHigher = ['skipped', 'time_saved_sec', 'submitted', 'upvoted', 'downvoted']
+          .some((k) => Number(localStats[k] || 0) > Number(rStats[k] || 0));
         if (client && typeof client.mergeRemoteSettings === 'function') {
           state.aniskip = client.mergeRemoteSettings(state.aniskip, prefs.aniskip, {
             applyRemoteSettings: !localIsNewer,
@@ -2346,6 +2363,7 @@
     } catch {
       // ignore storage errors
     }
+    return info;
   }
 
   function saveSyncedPlaybackPrefs(patch) {
@@ -2358,36 +2376,67 @@
     }
     if (!state.authenticated) return;
     const body = Object.assign({ updated_at: nowSec }, patch);
-    apiFetch('/api/sync/prefs', { method: 'POST', body }).catch(() => {});
+    apiFetch('/api/sync/prefs', { method: 'POST', body })
+      .then((res) => {
+        const remoteAni = res && res.prefs && res.prefs.aniskip;
+        const client = typeof window !== 'undefined' ? window.AniSkipClient : null;
+        if (!remoteAni || !client || typeof client.mergeRemoteSettings !== 'function') return;
+        const serverUuid = client.isValidUUID(remoteAni.submitter_id)
+          ? String(remoteAni.submitter_id).trim().toLowerCase()
+          : (client.isValidUUID(remoteAni.submitterId) ? String(remoteAni.submitterId).trim().toLowerCase() : '');
+        if (serverUuid) {
+          state.remoteHasAniSkip = true;
+          state.remoteHasAniSkipId = true;
+        }
+        const prev = state.aniskip || {};
+        const merged = client.mergeRemoteSettings(prev, remoteAni, { applyRemoteSettings: false });
+        const prevStats = prev.stats || {};
+        const nextStats = merged.stats || {};
+        const statsChanged = ['skipped', 'time_saved_sec', 'submitted', 'upvoted', 'downvoted']
+          .some((k) => Number(prevStats[k] || 0) !== Number(nextStats[k] || 0));
+        if (merged.submitterId !== prev.submitterId || statsChanged) {
+          state.aniskip = client.saveSettings(merged);
+          syncAniSkipLiveUI();
+        }
+      })
+      .catch(() => {});
   }
 
   let syncPullInFlight = null;
 
-  async function pullServerProgress(force = false) {
-    if (!state.authenticated) return [];
+  async function pullServerProgressDetailed(force = false, { applyPrefs = true } = {}) {
+    if (!state.authenticated) {
+      return { ok: false, entries: [], deleted: null, prefs: null };
+    }
     if (!force && Date.now() - state.lastSyncPullAt < 4000) {
-      return localStore.getHistory();
+      return { ok: true, entries: localStore.getHistory(), deleted: null, prefs: null };
     }
     if (syncPullInFlight) return syncPullInFlight;
     syncPullInFlight = apiFetch('/api/sync/progress', { timeoutMs: 4000 })
       .then((res) => {
         state.lastSyncPullAt = Date.now();
-        if (res && res.prefs) {
-          applySyncedPlaybackPrefs(res.prefs);
+        const prefs = (res && res.prefs && typeof res.prefs === 'object') ? res.prefs : null;
+        if (applyPrefs && prefs) {
+          applySyncedPlaybackPrefs(prefs);
         }
         const entries = (res && Array.isArray(res.entries)) ? res.entries : [];
         const deleted = (res && res.deleted) ? res.deleted : null;
-        if (entries.length || (deleted && Object.keys(deleted).length)) {
+        if (applyPrefs && (entries.length || (deleted && Object.keys(deleted).length))) {
           const changed = localStore.mergeRemoteEntries(entries, deleted);
           if (changed) clearViewCache();
         }
-        return entries;
+        return { ok: true, entries, deleted, prefs };
       })
-      .catch(() => [])
+      .catch(() => ({ ok: false, entries: [], deleted: null, prefs: null }))
       .finally(() => {
         syncPullInFlight = null;
       });
     return syncPullInFlight;
+  }
+
+  async function pullServerProgress(force = false) {
+    const res = await pullServerProgressDetailed(force, { applyPrefs: true });
+    return res.entries;
   }
 
   async function pushServerProgress(entryOrList, { keepalive = false, force = false } = {}) {
@@ -2635,7 +2684,7 @@
       state.accountHydrationNeeded = false;
       connectSyncStream();
 
-      const progressPromise = pullServerProgress(Date.now() - state.lastSyncPullAt > 4000);
+      const progressPromise = pullServerProgressDetailed(true, { applyPrefs: false });
       const profilePromise = callAniListWithFallback(
         (al) => al.fetchProfile(),
         () => apiFetch('/api/profile', { timeoutMs: 12000 }),
@@ -2645,7 +2694,7 @@
         () => apiFetch('/api/watchlist', { timeoutMs: 12000 }),
       );
 
-      const [, profRes, wlRes] = await Promise.allSettled([
+      const [progRes, profRes, wlRes] = await Promise.allSettled([
         progressPromise,
         profilePromise,
         watchlistPromise,
@@ -2656,6 +2705,7 @@
       let loadedProfile = null;
       let loadedWl = null;
       let needsRetry = false;
+      let accountSwitched = false;
 
       if (profRes.status === 'fulfilled' && profRes.value) {
         loadedProfile = profRes.value;
@@ -2663,12 +2713,15 @@
         state.anilistFavorites = new Set((loadedProfile.favourites || []).map((m) => m.id));
         const nextUid = String(loadedProfile.id || '');
         const prevUid = safeStorageGet(typeof localStorage !== 'undefined' ? localStorage : null, ACCOUNT_UID_KEY) || '';
-        if (nextUid && prevUid && prevUid !== nextUid) {
+        accountSwitched = Boolean(nextUid && prevUid && prevUid !== nextUid);
+        if (accountSwitched) {
           localStore.clearHistory();
           localStore.clearWatchlist();
           clearViewCache();
           navState.clearSnapshots();
+          safeStorageRemove(typeof localStorage !== 'undefined' ? localStorage : null, PREFS_UPDATED_KEY);
           state.remoteHasAniSkip = false;
+          state.remoteHasAniSkipId = false;
           if (window.AniSkipClient) {
             state.aniskip = window.AniSkipClient.saveSettings(window.AniSkipClient.defaultSettings(null));
             syncAniSkipLiveUI();
@@ -2697,6 +2750,20 @@
         needsRetry = true;
       }
 
+      let mergeInfo = null;
+      const pullVal = (progRes.status === 'fulfilled' && progRes.value) ? progRes.value : null;
+      if (pullVal && pullVal.ok) {
+        if (pullVal.entries.length || (pullVal.deleted && Object.keys(pullVal.deleted).length)) {
+          const changed = localStore.mergeRemoteEntries(pullVal.entries, pullVal.deleted);
+          if (changed) clearViewCache();
+        }
+        if (pullVal.prefs) {
+          mergeInfo = applySyncedPlaybackPrefs(pullVal.prefs, { forceRemote: accountSwitched });
+        }
+      } else {
+        needsRetry = true;
+      }
+
       if (loadedProfile && loadedWl) {
         setCachedView('profile', { profile: loadedProfile, wl: loadedWl });
       }
@@ -2708,8 +2775,12 @@
       if (localItems.length) {
         pushServerProgress(localItems.slice(0, 100), { force: true }).catch(() => {});
       }
-      if (!state.remoteHasAniSkip && window.AniSkipClient) {
-        persistAniSkipSettings();
+      if (pullVal && pullVal.ok && window.AniSkipClient) {
+        if (!state.remoteHasAniSkip || !state.remoteHasAniSkipId) {
+          persistAniSkipSettings();
+        } else if (!accountSwitched && mergeInfo && (mergeInfo.localIsNewer || mergeInfo.localStatsHigher)) {
+          persistAniSkipSettings();
+        }
       }
 
       if (typeof state.onSyncRefreshed === 'function') {
@@ -2936,9 +3007,29 @@
     localStore.clearWatchlist();
     clearViewCache();
     navState.clearSnapshots();
+    clearTimeout(aniSkipSyncTimer);
+    state.remoteHasAniSkip = false;
+    state.remoteHasAniSkipId = false;
     safeStorageRemove(typeof localStorage !== 'undefined' ? localStorage : null, DEMOTED_KEY);
     safeStorageRemove(typeof localStorage !== 'undefined' ? localStorage : null, ACCOUNT_UID_KEY);
+    safeStorageRemove(typeof localStorage !== 'undefined' ? localStorage : null, PREFS_UPDATED_KEY);
     safeStorageRemove(typeof localStorage !== 'undefined' ? localStorage : null, 'ani_web_anilist_token');
+    if (window.AniSkipClient) {
+      const prev = state.aniskip || {};
+      state.aniskip = window.AniSkipClient.saveSettings({
+        autoSkip: Boolean(prev.autoSkip),
+        categories: Object.assign({}, prev.categories),
+        showMarkers: prev.showMarkers,
+        showVoteOnOverlay: prev.showVoteOnOverlay,
+        showUndoToast: prev.showUndoToast,
+        showSubmitButton: prev.showSubmitButton,
+        submitterId: window.AniSkipClient.generateUUID(),
+        stats: {},
+        votes: {},
+        updatedAt: 0,
+      });
+      syncAniSkipLiveUI();
+    }
     updateAuthUI();
     if (notify) showToast('Signed out of AniList');
   }
@@ -6445,6 +6536,8 @@
       const segs = Array.isArray(player.skipSegments) ? player.skipSegments : [];
       const stats = cfg.stats || {};
       const shortId = cfg.submitterId ? `${cfg.submitterId.slice(0, 8)}...${cfg.submitterId.slice(-4)}` : 'not set';
+      const idLocked = Boolean(state.authenticated && state.remoteHasAniSkipId);
+      if (idLocked) editingSubmitterId = false;
 
       aniskipPopEl.innerHTML = `
         <div class="aniskip-pop-head">
@@ -6536,12 +6629,12 @@
           <div class="aniskip-id-row">
             <span class="aniskip-id-label">ID <code class="aniskip-id-code" title="${esc(cfg.submitterId)}">${esc(shortId)}</code></span>
             <div class="aniskip-id-actions">
-              <span class="aniskip-sync-note">${state.authenticated ? 'AniList synced' : 'Local browser'}</span>
+              <span class="aniskip-sync-note" ${idLocked ? 'title="Submitter ID is permanently bound to your AniList account"' : ''}>${idLocked ? 'Account-locked' : (state.authenticated ? 'AniList synced' : 'Local browser')}</span>
               <button type="button" class="btn btn-secondary btn-xs btn-icon" id="as-id-copy" title="Copy Submitter UUID" aria-label="Copy Submitter UUID">${ICONS.copy}</button>
-              <button type="button" class="btn btn-secondary btn-xs" id="as-id-edit-toggle">${editingSubmitterId ? 'Cancel' : 'Edit'}</button>
+              ${idLocked ? '' : `<button type="button" class="btn btn-secondary btn-xs" id="as-id-edit-toggle">${editingSubmitterId ? 'Cancel' : 'Edit'}</button>`}
             </div>
           </div>
-          ${editingSubmitterId ? `
+          ${(!idLocked && editingSubmitterId) ? `
             <div class="aniskip-id-editor">
               <input type="text" class="filter-input" id="as-id-input" value="${esc(cfg.submitterId)}" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" aria-label="AniSkip Submitter UUID">
               <button type="button" class="btn btn-primary btn-xs" id="as-id-save">Save</button>
@@ -6603,10 +6696,13 @@
         }
       });
 
-      aniskipPopEl.querySelector('#as-id-edit-toggle').addEventListener('click', () => {
-        editingSubmitterId = !editingSubmitterId;
-        renderAniSkipPopover();
-      });
+      const editToggleBtn = aniskipPopEl.querySelector('#as-id-edit-toggle');
+      if (editToggleBtn) {
+        editToggleBtn.addEventListener('click', () => {
+          editingSubmitterId = !editingSubmitterId;
+          renderAniSkipPopover();
+        });
+      }
 
       const idSaveBtn = aniskipPopEl.querySelector('#as-id-save');
       if (idSaveBtn) {

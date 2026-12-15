@@ -4,7 +4,7 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        VERSION: "${ANI_WEB_VERSION:-0.2.0}"
+        VERSION: "${ANI_WEB_VERSION:-0.3.0}"
     image: ani-web:local
     container_name: ani-web
     restart: unless-stopped

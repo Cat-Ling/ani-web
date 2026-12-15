@@ -29,7 +29,7 @@ import (
 	"github.com/Cat-Ling/ani-web/web"
 )
 
-var version = "0.2.0"
+var version = "0.3.0"
 
 func main() {
 	os.Exit(run(os.Args[1:]))

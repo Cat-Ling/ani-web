@@ -4,7 +4,7 @@ FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS builder
 ARG TARGETOS=linux
 ARG TARGETARCH
 ARG TARGETVARIANT=""
-ARG VERSION=0.2.0
+ARG VERSION=0.3.0
 
 WORKDIR /src
 COPY go.mod go.sum ./

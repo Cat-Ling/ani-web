@@ -170,7 +170,7 @@ Home page: https://github.com/Cat-Ling/ani-web
 // WriteVersion writes GNU Coding Standards version and license output to w.
 func WriteVersion(w io.Writer, version string) error {
 	if version == "" {
-		version = "0.2.0"
+		version = "0.3.0"
 	}
 	_, err := fmt.Fprintf(w, `%s %s
 Copyright (C) 2026 ani-web contributors

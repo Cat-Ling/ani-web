@@ -620,6 +620,8 @@
   const localStore = (() => {
     const HISTORY_KEY = 'ani_web_local_history_v1';
     const WATCHLIST_KEY = 'ani_web_local_watchlist_v1';
+    const DISMISSED_KEY = 'ani_web_dismissed_v1';
+    const DISMISSED_TTL_SEC = 90 * 24 * 3600;
 
     function read(key) {
       try {
@@ -639,6 +641,93 @@
       }
     }
 
+    function readMap(key) {
+      try {
+        const raw = localStorage.getItem(key);
+        const parsed = raw ? JSON.parse(raw) : null;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+        const cutoff = Math.floor(Date.now() / 1000) - DISMISSED_TTL_SEC;
+        const out = {};
+        for (const [k, v] of Object.entries(parsed)) {
+          const ts = Number(v || 0);
+          if (k && Number.isFinite(ts) && ts >= cutoff) out[k] = ts;
+        }
+        return out;
+      } catch {
+        return {};
+      }
+    }
+
+    function writeMap(key, map) {
+      try {
+        localStorage.setItem(key, JSON.stringify(map && typeof map === 'object' ? map : {}));
+      } catch {
+        // ignore quota errors
+      }
+    }
+
+    function dismissedKeys(al, mid) {
+      const keys = [];
+      const a = String(al || '').trim();
+      const m = String(mid || '').trim();
+      if (a) keys.push(a);
+      if (m) {
+        keys.push(`m:${m}`);
+        if (m !== a) keys.push(m);
+      }
+      return keys;
+    }
+
+    function getDismissedTsFromMap(map, al, mid = '') {
+      if (!map || typeof map !== 'object') return 0;
+      let maxTs = 0;
+      for (const k of dismissedKeys(al, mid)) {
+        const ts = Number(map[k] || 0);
+        if (ts > maxTs) maxTs = ts;
+      }
+      return maxTs;
+    }
+
+    function getDismissedTs(al, mid = '') {
+      return getDismissedTsFromMap(readMap(DISMISSED_KEY), al, mid);
+    }
+
+    function recordDismissed(keys, ts) {
+      const cleanTs = Math.floor(Number(ts || 0));
+      if (!Array.isArray(keys) || !keys.length || !Number.isFinite(cleanTs) || cleanTs <= 0) return false;
+      const map = readMap(DISMISSED_KEY);
+      let changed = false;
+      for (const rawKey of keys) {
+        const k = String(rawKey || '').trim();
+        if (!k) continue;
+        if (cleanTs > Number(map[k] || 0)) {
+          map[k] = cleanTs;
+          changed = true;
+        }
+      }
+      if (changed) writeMap(DISMISSED_KEY, map);
+      return changed;
+    }
+
+    function clearDismissedFromMap(map, al, mid = '') {
+      if (!map || typeof map !== 'object') return false;
+      let changed = false;
+      for (const k of dismissedKeys(al, mid)) {
+        if (Object.prototype.hasOwnProperty.call(map, k)) {
+          delete map[k];
+          changed = true;
+        }
+      }
+      return changed;
+    }
+
+    function clearDismissed(al, mid = '') {
+      const map = readMap(DISMISSED_KEY);
+      if (clearDismissedFromMap(map, al, mid)) {
+        writeMap(DISMISSED_KEY, map);
+      }
+    }
+
     function matchItem(x, al, mid) {
       return (al && String(x.anilist_id || '') === al) ||
         (mid && String(x.miruro_id || '') === mid && (!al || !x.anilist_id || String(x.anilist_id || '') === al));
@@ -654,6 +743,7 @@
       const mid = String(entry.miruro_id || '');
       const epStr = String(entry.episode || '');
       if (!al && !mid) return;
+      clearDismissed(al, mid);
 
       const items = read(HISTORY_KEY);
       const prevIdx = items.findIndex((x) => matchItem(x, al, mid));
@@ -708,6 +798,7 @@
       const mid = String(showId || '');
       const ep = String(epStr || '');
       if ((!al && !mid) || !ep) return;
+      clearDismissed(al, mid);
       const items = read(HISTORY_KEY);
       const idx = items.findIndex((x) => matchItem(x, al, mid));
       const nowSec = Math.floor(Date.now() / 1000);
@@ -755,6 +846,7 @@
       const mid = String(showId || '');
       const maxEp = Math.floor(Number(upToEp || 0));
       if ((!al && !mid) || !Number.isFinite(maxEp) || maxEp <= 0) return;
+      clearDismissed(al, mid);
       const items = read(HISTORY_KEY);
       const idx = items.findIndex((x) => matchItem(x, al, mid));
       const nowSec = Math.floor(Date.now() / 1000);
@@ -799,20 +891,30 @@
     function mergeRemoteEntries(remoteList, deletedMap = null) {
       const hasRemote = Array.isArray(remoteList) && remoteList.length > 0;
       const hasDeleted = Boolean(deletedMap && typeof deletedMap === 'object' && Object.keys(deletedMap).length > 0);
-      if (!hasRemote && !hasDeleted) return false;
+      const dismissedMap = readMap(DISMISSED_KEY);
+      if (!hasRemote && !hasDeleted && !Object.keys(dismissedMap).length) return false;
 
       let items = read(HISTORY_KEY);
       let changed = false;
+      let dismissedChanged = false;
 
       if (hasDeleted) {
+        const cutoff = Math.floor(Date.now() / 1000) - DISMISSED_TTL_SEC;
+        for (const [k, v] of Object.entries(deletedMap)) {
+          const ts = Number(v || 0);
+          if (k && Number.isFinite(ts) && ts >= cutoff && ts > Number(dismissedMap[k] || 0)) {
+            dismissedMap[k] = ts;
+            dismissedChanged = true;
+          }
+        }
+      }
+
+      if (Object.keys(dismissedMap).length > 0) {
         const beforeLen = items.length;
         items = items.filter((local) => {
           const al = String(local.anilist_id || '');
           const mid = String(local.miruro_id || '');
-          const delTs = Math.max(
-            al ? Number(deletedMap[al] || 0) : 0,
-            mid ? Number(deletedMap[`m:${mid}`] || deletedMap[mid] || 0) : 0,
-          );
+          const delTs = getDismissedTsFromMap(dismissedMap, al, mid);
           if (delTs > 0 && Number(local.updated_at || 0) <= delTs) {
             return false;
           }
@@ -826,12 +928,10 @@
         const al = String(remote.anilist_id || '');
         const mid = String(remote.miruro_id || '');
         if (!al && !mid) return;
-        if (hasDeleted) {
-          const delTs = Math.max(
-            al ? Number(deletedMap[al] || 0) : 0,
-            mid ? Number(deletedMap[`m:${mid}`] || deletedMap[mid] || 0) : 0,
-          );
-          if (delTs > 0 && Number(remote.updated_at || 0) <= delTs) return;
+        const delTs = getDismissedTsFromMap(dismissedMap, al, mid);
+        if (delTs > 0) {
+          if (Number(remote.updated_at || 0) <= delTs) return;
+          if (clearDismissedFromMap(dismissedMap, al, mid)) dismissedChanged = true;
         }
 
         const idx = items.findIndex((x) => matchItem(x, al, mid));
@@ -910,11 +1010,14 @@
         changed = true;
       });
 
+      if (dismissedChanged) {
+        writeMap(DISMISSED_KEY, dismissedMap);
+      }
       if (changed) {
         items.sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
         write(HISTORY_KEY, items.slice(0, 200));
       }
-      return changed;
+      return changed || dismissedChanged;
     }
 
     function reconcileWithAniList(entriesMap) {
@@ -975,17 +1078,31 @@
       if (changed) write(HISTORY_KEY, items);
     }
 
-    function removeHistory(id) {
-      const target = String(id || '');
+    function removeHistory(id, { dismissTs = 0 } = {}) {
+      const target = String(id || '').trim();
       if (!target) return;
-      const items = read(HISTORY_KEY).filter(
-        (x) => String(x.anilist_id || '') !== target && String(x.miruro_id || '') !== target,
-      );
-      write(HISTORY_KEY, items);
+      const all = read(HISTORY_KEY);
+      const kept = [];
+      const keys = [target];
+      if (!/^\d+$/.test(target)) keys.push(`m:${target}`);
+      for (const x of all) {
+        const al = String(x.anilist_id || '');
+        const mid = String(x.miruro_id || '');
+        if (al === target || mid === target) {
+          if (al) keys.push(al);
+          if (mid) keys.push(`m:${mid}`, mid);
+        } else {
+          kept.push(x);
+        }
+      }
+      const ts = Math.max(Math.floor(Date.now() / 1000), Math.floor(Number(dismissTs || 0)));
+      recordDismissed(keys, ts);
+      write(HISTORY_KEY, kept);
     }
 
     function clearHistory() {
       write(HISTORY_KEY, []);
+      writeMap(DISMISSED_KEY, {});
     }
 
     function getHistoryEntry(alId, showId) {
@@ -1169,6 +1286,7 @@
       snapshotAccountState,
       removeHistory,
       clearHistory,
+      getDismissedTs,
       getHistoryEntry,
       getEpisodeProgress,
       getWatchedEpisodeSet,
@@ -3835,6 +3953,8 @@
         activeEntries.forEach((e) => {
           if (!e.media || !isVisibleUnderNsfw(e) || seenAl.has(String(e.media_id))) return;
           seenAl.add(String(e.media_id));
+          const delTs = localStore.getDismissedTs(String(e.media_id));
+          if (delTs > 0 && Number(e.updated_at || 0) <= delTs) return;
           if (e.media.episodes > 0 && e.progress >= e.media.episodes) return;
           const watched = Number(e.progress || 0);
           const nextEp = watched + 1;
@@ -3859,7 +3979,7 @@
               : 'Start episode',
             epsBehind,
             sortTs: Number(e.updated_at || 0),
-            removable: false,
+            removable: true,
           });
         });
       }
@@ -3979,8 +4099,14 @@
           e.stopPropagation();
           const id = btn.getAttribute('data-remove-hist');
           const card = btn.closest('.continue-card');
-          localStore.removeHistory(id);
+          const alEntries = state.anilistLists
+            ? [...(state.anilistLists.CURRENT || []), ...(state.anilistLists.REPEATING || [])]
+            : [];
+          const alEntry = alEntries.find((entry) => String(entry && entry.media_id) === String(id));
+          const dismissTs = Math.max(Math.floor(Date.now() / 1000), Number((alEntry && alEntry.updated_at) || 0));
+          localStore.removeHistory(id, { dismissTs });
           deleteServerProgress(id);
+          clearViewCache();
           if (card) card.remove();
           const rail = document.getElementById('continue-rail');
           if (rail && !rail.children.length) {

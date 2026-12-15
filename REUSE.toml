@@ -1,0 +1,21 @@
+version = 1
+
+[[annotations]]
+path = [
+  "go.mod",
+  "go.sum",
+  "README.md",
+  "COPYING",
+  "LICENSE",
+  "REUSE.toml",
+  "Dockerfile",
+  "docker-compose.yml",
+  "docker-compose.build.yml",
+  ".env.example",
+  ".gitignore",
+  ".dockerignore",
+  ".github/workflows/*.yml",
+]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 ani-web contributors"
+SPDX-License-Identifier = "GPL-3.0-or-later"

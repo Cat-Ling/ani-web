@@ -1,0 +1,156 @@
+.\" SPDX-FileCopyrightText: 2026 ani-web contributors
+.\" SPDX-License-Identifier: GPL-3.0-or-later
+.
+.TH ANI-WEB 1 "2026-12-01" "ani-web 0.1.0" "User Commands"
+.SH NAME
+ani\-web \- local web interface for streaming anime using ani\-cli sources
+.SH SYNOPSIS
+.B ani\-web
+[\fIOPTION\fR]...
+.SH DESCRIPTION
+.B ani\-web
+starts a local HTTP server that serves an embedded web interface for searching,
+browsing, and streaming anime episodes using the same upstream Miruro and
+AnimeSchedule sources and
+.I ani\-hsts
+watch history format as
+.BR ani\-cli (1).
+.PP
+Playback streams and WebVTT subtitles are proxied through the local HTTP server
+so upstream
+.B Referer
+and
+.B Origin
+headers are applied transparently inside standard browsers.
+.SH OPTIONS
+.TP
+.BR \-l ", " \-\-listen =\fIADDR\fR
+Bind the HTTP server to
+.I ADDR
+(default:
+.BR 127.0.0.1:8080 ).
+.TP
+.BR \-m ", " \-\-mode =\fIMODE\fR
+Set the default audio mode to
+.B sub
+or
+.B dub
+(default:
+.BR sub ).
+.TP
+.BR \-Q ", " \-\-quality =\fIQUAL\fR
+Set the preferred stream resolution such as
+.BR best ,
+.BR worst ,
+.BR 1080p ,
+or
+.B 720p
+(default:
+.BR best ).
+.TP
+.BR \-\-hist\-dir =\fIDIR\fR
+Read and write
+.I ani\-hsts
+inside
+.I DIR
+instead of the default XDG state directory.
+.TP
+.B \-\-nsfw
+Include adult (18+) titles in search, browse, and schedule feeds.
+.TP
+.B \-\-no\-open
+Do not launch the default web browser on startup.
+.TP
+.BR \-q ", " \-\-quiet
+Suppress informational log output on standard error.
+.TP
+.BR \-v ", " \-\-verbose
+Emit debug log output including proxy requests.
+.TP
+.BR \-\-color =\fIWHEN\fR
+Control colored log output:
+.BR auto ,
+.BR always ,
+or
+.B never
+(default:
+.BR auto ).
+.TP
+.B \-\-no\-color
+Disable colored log output.
+.TP
+.BR \-h ", " \-\-help
+Display usage information on standard output and exit.
+.TP
+.BR \-V ", " \-\-version
+Display version and license information on standard output and exit.
+.SH EXIT STATUS
+.TP
+.B 0
+Normal termination.
+.TP
+.B 1
+Operational or network listener error.
+.TP
+.B 2
+Invalid command\-line option or argument.
+.SH ENVIRONMENT
+.TP
+.B ANI_WEB_LISTEN
+Default listen address when
+.B \-\-listen
+is not passed.
+.TP
+.B ANI_WEB_NSFW
+When set to 1 or true, enables adult (18+) titles by default.
+.TP
+.B ANI_WEB_CURL_BIN
+Optional path to a
+.B curl\-impersonate
+binary used when Miruro enforces strict TLS fingerprinting.
+.TP
+.B ANI_CLI_HIST_DIR
+Directory containing
+.IR ani\-hsts .
+.TP
+.B ANI_CLI_MODE
+Default audio track mode
+.RB ( sub
+or
+.BR dub ).
+.TP
+.B ANI_CLI_QUALITY
+Default stream quality preference.
+.TP
+.B ANI_CLI_PLAYER
+Preferred external player binary for the optional external playback action.
+.TP
+.B XDG_STATE_HOME
+Base directory for watch history and playback state (default:
+.IR $HOME/.local/state ).
+.TP
+.B NO_COLOR
+When set and non\-empty, disables colored log output.
+.SH FILES
+.TP
+.I $XDG_STATE_HOME/ani\-cli/ani\-hsts
+Tab\-separated watch history shared with
+.BR ani\-cli (1).
+.TP
+.I $XDG_STATE_HOME/ani\-web/state.json
+Playback resume timestamps and saved watchlist entries.
+.SH EXAMPLES
+Start on the default loopback port and open the browser:
+.PP
+.nf
+ani\-web
+.fi
+.PP
+Listen on port 9090 without opening a browser and default to dubs:
+.PP
+.nf
+ani\-web \-\-listen=127.0.0.1:9090 \-\-mode=dub \-\-no\-open
+.fi
+.SH SEE ALSO
+.BR ani\-cli (1),
+.BR mpv (1)

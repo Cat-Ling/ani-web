@@ -1,0 +1,15 @@
+.git
+.github
+/old
+/frontend
+/tests
+/dist
+/upload
+/ani-web
+/.env
+/.env.*
+!/env.example
+/man
+docker-compose*.yml
+*.log
+*.tmp

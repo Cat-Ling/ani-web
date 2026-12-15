@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /meta/
+Disallow: /callback
+Disallow: /exchange-token

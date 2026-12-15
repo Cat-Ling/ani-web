@@ -1,0 +1,31 @@
+services:
+  ani-web:
+    image: ghcr.io/cat-ling/ani-web:latest
+    container_name: ani-web
+    restart: unless-stopped
+    ports:
+      - "${ANI_WEB_PORT:-8089}:8089"
+    volumes:
+      - ani-web-data:/data
+    environment:
+      ANI_WEB_LISTEN: ":8089"
+      ANILIST_CLIENT_ID: "${ANILIST_CLIENT_ID:-}"
+      ANILIST_CLIENT_SECRET: "${ANILIST_CLIENT_SECRET:-}"
+      ANILIST_REDIRECT_URI: "${ANILIST_REDIRECT_URI:-http://localhost:8089/callback}"
+      ANI_WEB_NSFW: "${ANI_WEB_NSFW:-0}"
+      ANI_WEB_BEHIND_CLOUDFLARE: "${ANI_WEB_BEHIND_CLOUDFLARE:-false}"
+      ANI_WEB_POW: "${ANI_WEB_POW:-}"
+      ANI_WEB_OFFLINEDB_ENABLED: "${ANI_WEB_OFFLINEDB_ENABLED:-true}"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8089/api/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  ani-web-data:

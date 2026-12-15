@@ -1,0 +1,472 @@
+// SPDX-FileCopyrightText: 2026 ani-web contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+function makeEl(tag = 'div', id = '') {
+  const attrs = new Map();
+  const classSet = new Set();
+  const listeners = new Map();
+  return {
+    tagName: tag.toUpperCase(),
+    id,
+    hidden: false,
+    disabled: false,
+    textContent: '',
+    innerHTML: '',
+    style: { setProperty: () => {} },
+    attributes: attrs,
+    classList: {
+      add: (...c) => c.forEach((x) => classSet.add(x)),
+      remove: (...c) => c.forEach((x) => classSet.delete(x)),
+      toggle: (x, force) => (force === undefined ? (classSet.has(x) ? classSet.delete(x) : classSet.add(x)) : (force ? classSet.add(x) : classSet.delete(x))),
+      contains: (x) => classSet.has(x),
+    },
+    setAttribute: (k, v) => attrs.set(k, String(v)),
+    getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+    hasAttribute: (k) => attrs.has(k),
+    removeAttribute: function (k) {
+      if (k === 'src') this._removedSrc = (this._removedSrc || 0) + 1;
+      attrs.delete(k);
+    },
+    appendChild: (c) => c,
+    remove: () => {},
+    querySelectorAll: () => [],
+    contains: () => false,
+    blur: () => {},
+    addEventListener: (ev, fn) => {
+      if (!listeners.has(ev)) listeners.set(ev, []);
+      listeners.get(ev).push(fn);
+    },
+    dispatchEvent: (evName, evObj = {}) => {
+      const fns = listeners.get(evName) || [];
+      const ev = Object.assign({ type: evName, preventDefault: () => {}, stopPropagation: () => {} }, evObj);
+      for (const fn of fns) fn(ev);
+    },
+    dispatchClick: () => {
+      const fns = listeners.get('click') || [];
+      const ev = { preventDefault: () => {}, stopPropagation: () => {} };
+      for (const fn of fns) fn(ev);
+    },
+  };
+}
+
+function loadPlayerSandbox() {
+  const byId = new Map();
+  const ids = [
+    'p-video', 'p-sub-layer', 'p-poster', 'p-top', 'p-top-title', 'p-top-sub', 'p-buf-ring',
+    'p-hud', 'p-pill', 'p-error', 'p-error-title', 'p-error-msg', 'p-retry-all', 'p-switch-mode',
+    'p-autonext', 'p-autonext-sec', 'p-autonext-title', 'p-autonext-fill', 'p-autonext-play',
+    'p-autonext-cancel', 'p-skip-wrap', 'p-skip-cta', 'p-skip-label', 'p-skip-votes',
+    'p-skip-up', 'p-skip-down', 'p-skip-toast', 'p-skip-toast-label', 'p-skip-undo',
+    'p-skip-toast-votes', 'p-skip-toast-up', 'p-skip-toast-down', 'p-skip-toast-close',
+    'p-skip-submit', 'p-controls', 'p-scrub', 'p-scrub-tip',
+    'p-scrub-track', 'p-scrub-buf', 'p-scrub-played', 'p-scrub-markers', 'p-scrub-thumb', 'p-play',
+    'p-prev', 'p-next', 'p-back10', 'p-fwd10', 'p-mute', 'p-vol', 'p-time', 'p-cc', 'p-settings',
+    'p-pip', 'p-theater', 'p-fs', 'p-popover', 'p-center-play', 'p-ripple',
+  ];
+  for (const id of ids) byId.set(id, makeEl('div', id));
+  const root = makeEl('div', 'p-root');
+  root.querySelector = (sel) => (sel.startsWith('#') ? (byId.get(sel.slice(1)) || makeEl('div')) : makeEl('div'));
+  const host = makeEl('div', 'player-host');
+  host.querySelector = (sel) => (sel === '.player-root' ? root : (sel.startsWith('#') ? (byId.get(sel.slice(1)) || makeEl('div')) : makeEl('div')));
+  Object.defineProperty(host, 'innerHTML', { set: () => {}, get: () => '' });
+
+  const storage = new Map();
+  const context = {
+    window: {
+      matchMedia: () => ({ matches: false }),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      location: { origin: 'http://localhost', pathname: '/', search: '', hash: '' },
+    },
+    document: {
+      createElement: (t) => makeEl(t),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    navigator: { onLine: true },
+    screen: {},
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k),
+    },
+    AbortController,
+    URL,
+    URLSearchParams,
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    requestAnimationFrame: () => 0,
+    cancelAnimationFrame: () => {},
+  };
+  context.window.localStorage = context.localStorage;
+  context.globalThis = context;
+  vm.runInNewContext(fs.readFileSync(new URL('../../web/player.js', import.meta.url), 'utf8'), context);
+  return { context, host };
+}
+
+test('subtitle variant matching handles numbered variants, SDH/CC, Signs avoidance, and label-over-defaulted-en', () => {
+  const { context } = loadPlayerSandbox();
+  const matchSub = context.window.AniPlayerMatchSubtitle;
+  const parseSub = context.window.AniPlayerParseSubtitle;
+
+  const makePref = (track, sameLangIdx = 0) => {
+    const p = parseSub(track, sameLangIdx);
+    return {
+      label: track.label,
+      language: track.language,
+      base_lang: p.baseLang,
+      variant_num: p.variantNum,
+      same_lang_index: p.sameLangIndex,
+    };
+  };
+
+  const prefEng2 = makePref({ label: 'English (2)', language: 'en' }, 1);
+  assert.equal(matchSub([
+    { label: 'Japanese', language: 'jp' },
+    { label: 'English', language: 'en' },
+    { label: 'English (2)', language: 'en' },
+  ], prefEng2), 2);
+
+  assert.equal(matchSub([
+    { label: 'English', language: 'en' },
+    { label: 'English 2', language: 'en' },
+  ], prefEng2), 1);
+
+  assert.equal(matchSub([
+    { label: 'Spanish', language: 'en' },
+    { label: 'English', language: 'en' },
+    { label: 'English', language: 'en' },
+  ], prefEng2), 2);
+
+  const prefSDH = makePref({ label: 'English (SDH)', language: 'en' }, 0);
+  assert.equal(matchSub([
+    { label: 'English', language: 'en' },
+    { label: 'English [CC]', language: 'en' },
+  ], prefSDH), 1);
+
+  const prefPlain = makePref({ label: 'English', language: 'en' }, 0);
+  assert.equal(matchSub([
+    { label: 'English (Signs & Songs)', language: 'en' },
+    { label: 'English - Dialogue', language: 'en' },
+  ], prefPlain), 1);
+
+  const prefEs = makePref({ label: 'Spanish (Latin America)', language: 'en' }, 0);
+  assert.equal(matchSub([
+    { label: 'English', language: 'en' },
+    { label: 'Spanish', language: 'en' },
+  ], prefEs), 1);
+});
+
+test('server preference matcher selects exact provider+server, server fallback, or default index', () => {
+  const { context } = loadPlayerSandbox();
+  const matchSrv = context.window.AniPlayerMatchServer;
+  const streams = [
+    { server: 'kiwi', provider: 'zoro' },
+    { server: 'megacloud', provider: 'animepahe' },
+    { server: 'megacloud', provider: 'zoro' },
+  ];
+  assert.equal(matchSrv(streams, { server: 'megacloud', provider: 'zoro' }, 0), 2);
+  assert.equal(matchSrv(streams, { server: 'megacloud', provider: 'other' }, 0), 1);
+  assert.equal(matchSrv(streams, { server: 'missing', provider: 'zoro' }, 0), 0);
+});
+
+test('end-synced auto-next prefetches, counts down, handles native fullscreen, and preserves iOS v.src', () => {
+  const { context, host } = loadPlayerSandbox();
+  const prefetched = [];
+  const endedCalls = [];
+  const player = new context.window.AniPlayer(host, {
+    autoNext: true,
+    onPrefetchNext: (ep) => prefetched.push(ep.number),
+    onEnded: (info) => endedCalls.push(info),
+  });
+
+  const v = player.els.video;
+  v.duration = 120;
+  v.currentTime = 0;
+  v.paused = false;
+  v.ended = false;
+  v.readyState = 4;
+  v.volume = 1;
+  v.muted = false;
+  v.buffered = { length: 0 };
+  v.textTracks = [];
+  v.src = '';
+  v._removedSrc = 0;
+  v.load = () => {};
+  v.play = () => Promise.resolve();
+  v.pause = () => {};
+  v.canPlayType = (m) => (m === 'application/vnd.apple.mpegurl' ? 'maybe' : '');
+
+  const card = player.els.autoNextCard;
+  card.hidden = true;
+
+  player.setEpisodeNavState({ hasPrev: false, hasNext: true, nextEp: { number: '2', title: 'Next Ep' } });
+
+  v.currentTime = 50;
+  player.updateEndAutoNext();
+  assert.equal(prefetched.length, 0);
+  assert.equal(card.hidden, true);
+
+  v.currentTime = 104;
+  player.updateEndAutoNext();
+  assert.deepEqual(prefetched, ['2']);
+  assert.equal(card.hidden, true);
+
+  // Outside 5-second end window: card stays hidden
+  v.currentTime = 112.4;
+  player.updateEndAutoNext();
+  assert.equal(card.hidden, true);
+
+  // Inside 5-second end window: card shows countdown and smooth GPU scaleX transform
+  v.currentTime = 115.8;
+  player.updateEndAutoNext();
+  assert.equal(card.hidden, false);
+  assert.equal(player.els.autoNextSec.textContent, '5');
+  assert.match(player.els.autoNextFill.style.transform, /^scaleX\(0\.\d+\)$/);
+
+  // Scrubbing backward hides countdown without marking cancelled
+  v.currentTime = 80;
+  player.updateEndAutoNext();
+  assert.equal(card.hidden, true);
+  assert.equal(player.autoNextCancelled, false);
+
+  v.currentTime = 116.5;
+  player.updateEndAutoNext();
+  assert.equal(card.hidden, false);
+  assert.equal(player.els.autoNextSec.textContent, '4');
+
+  // Native fullscreen suppresses web overlay while letting end transition run
+  player.nativeFullscreen = true;
+  player.updateEndAutoNext();
+  assert.equal(card.hidden, true);
+  player.nativeFullscreen = false;
+
+  // Idempotent handleVideoEnded triggers onEnded once even if called twice
+  v.currentTime = 119.5;
+  player.sourceHasPlayed = true;
+  player.handleVideoEnded();
+  player.handleVideoEnded();
+  assert.equal(endedCalls.length, 1);
+  assert.equal(card.hidden, true);
+
+  // Explicit cancel suppresses end countdown until reset
+  player.episodeEndedHandled = false;
+  player.cancelAutoNext({ userCancelled: true });
+  v.currentTime = 117;
+  player.updateEndAutoNext();
+  assert.equal(player.autoNextCancelled, true);
+  assert.equal(card.hidden, true);
+
+  v.src = '/ep1.m3u8';
+  v.setAttribute('src', '/ep1.m3u8');
+  v._removedSrc = 0;
+  player.loadSources([{ proxy_url: '/ep2.m3u8', hls: true, server: 'kiwi' }], 0, 0);
+  assert.equal(v._removedSrc, 0);
+  assert.equal(v.src, '/ep2.m3u8');
+
+  player.destroy();
+});
+
+test('skip type classification distinguishes mixed-op from endings and parses VTT entities', () => {
+  const { context } = loadPlayerSandbox();
+  const formatSkip = context.window.AniPlayerFormatSkipType;
+  assert.equal(formatSkip('op'), 'Intro');
+  assert.equal(formatSkip('mixed-op'), 'Intro');
+  assert.equal(formatSkip('ed'), 'Ending');
+  assert.equal(formatSkip('mixed-ed'), 'Ending');
+  assert.equal(formatSkip('outro'), 'Ending');
+  assert.equal(formatSkip('recap'), 'Recap');
+
+  const parseVTT = context.window.AniPlayerParseVTT;
+  const cues = parseVTT(`WEBVTT
+
+00:00:01.000 --> 00:00:03.500
+<i>&quot;Hello &amp; &#39;world&#39;&quot;</i>&nbsp;&lt;3
+`);
+  assert.equal(cues.length, 1);
+  assert.equal(cues[0].text, `"Hello & 'world'" <3`);
+});
+
+test('beginEpisodeTransition and auto-next Next button prevent double episode skips', () => {
+  const { context, host } = loadPlayerSandbox();
+  const nextCalls = [];
+  const player = new context.window.AniPlayer(host, {
+    autoNext: true,
+    onNextEpisode: () => nextCalls.push('next'),
+  });
+
+  const v = player.els.video;
+  v.duration = 120;
+  v.currentTime = 117;
+  v.paused = false;
+  v.ended = false;
+  v.readyState = 4;
+  v.volume = 1;
+  v.muted = false;
+  v.buffered = { length: 0 };
+  v.textTracks = [];
+  v.src = '/ep1.m3u8';
+  v._removedSrc = 0;
+  v.load = () => {};
+  v.play = () => Promise.resolve();
+  v.pause = () => {};
+  v.canPlayType = (m) => (m === 'application/vnd.apple.mpegurl' ? 'maybe' : '');
+
+  player.setEpisodeNavState({ hasPrev: false, hasNext: true, nextEp: { number: '2', title: 'Episode 2' } });
+  player.sourceHasPlayed = true;
+  player.updateEndAutoNext();
+  assert.equal(player.els.autoNextCard.hidden, false);
+
+  // Rapid double-click on Play Next triggers only one transition.
+  player.els.autoNextPlayBtn.dispatchClick();
+  player.els.autoNextPlayBtn.dispatchClick();
+  assert.equal(nextCalls.length, 1);
+
+  // beginEpisodeTransition suppresses stale near-EOF overlay while keeping iOS v.src intact.
+  player.episodeEndedHandled = false;
+  player.autoNextCancelled = false;
+  player.beginEpisodeTransition();
+  assert.equal(player.isTransitioning, true);
+  assert.equal(player.els.autoNextCard.hidden, true);
+  assert.equal(v._removedSrc, 0);
+
+  player.updateEndAutoNext();
+  assert.equal(player.els.autoNextCard.hidden, true);
+
+  player.destroy();
+});
+
+test('AniSkip per-category auto/manual/off, inline vote buttons, and undo toast seek-back', async () => {
+  const { context, host } = loadPlayerSandbox();
+  const aniskipSrc = fs.readFileSync(new URL('../../web/aniskip-client.js', import.meta.url), 'utf8');
+  vm.runInContext(aniskipSrc, context);
+
+  const votes = {};
+  const skipEvents = [];
+  const voteCalls = [];
+  const settings = context.window.AniSkipClient.defaultSettings(null);
+  settings.autoSkip = true;
+  // op='auto', mixed-op='manual', recap='auto'
+  settings.categories.recap = 'off';
+
+  const player = new context.window.AniPlayer(host, {
+    autoSkip: true,
+    aniskip: settings,
+    getSkipVote: (id) => votes[id] || '',
+    onSkipVote: async (seg, voteType) => {
+      voteCalls.push({ id: seg.skip_id, voteType });
+      votes[seg.skip_id] = voteType;
+    },
+    onSkipEvent: (ev) => skipEvents.push(ev),
+  });
+
+  const v = player.els.video;
+  player.els.autoNextCard.hidden = true;
+  v.duration = 1440;
+  v.paused = false;
+  v.pause = () => {};
+  v.load = () => {};
+
+  const segs = [
+    { skip_id: '11111111-1111-4111-8111-111111111111', type: 'op', start_time: 10, end_time: 100 },
+    { skip_id: '22222222-2222-4222-8222-222222222222', type: 'mixed-op', start_time: 200, end_time: 290 },
+    { skip_id: '33333333-3333-4333-8333-333333333333', type: 'recap', start_time: 400, end_time: 450 },
+  ];
+  player.setSkipSegments(segs);
+
+  // 1. Entering 'op' when autoSkip=true + category='auto' auto-skips and shows Undo toast.
+  v.currentTime = 12;
+  player.updateSkipButton();
+  assert.equal(v.currentTime, 100);
+  assert.equal(skipEvents.length, 1);
+  assert.equal(player.els.skipToast.hidden, false);
+  assert.equal(player.els.skipToastLabel.textContent, 'Skipped Intro');
+
+  // 2. Voting upvote from Undo toast calls callback and reflects active state.
+  player.els.skipToastUpBtn.dispatchClick();
+  await Promise.resolve();
+  assert.deepEqual(voteCalls, [{ id: '11111111-1111-4111-8111-111111111111', voteType: 'upvote' }]);
+
+  // 3. Clicking Undo restores pre-skip timestamp (12) and does not re-auto-skip.
+  player.els.skipUndoBtn.dispatchClick();
+  assert.equal(v.currentTime, 12);
+  assert.equal(player.els.skipToast.hidden, true);
+  player.updateSkipButton();
+  assert.equal(v.currentTime, 12);
+  assert.equal(player.els.skipWrap.hidden, false);
+
+  // 4. Entering 'mixed-op' (category='manual') shows Skip Mixed Intro button without auto-skipping.
+  v.currentTime = 205;
+  player.updateSkipButton();
+  assert.equal(v.currentTime, 205);
+  assert.equal(player.els.skipWrap.hidden, false);
+  assert.equal(player.els.skipLabel.textContent, 'Skip Mixed Intro');
+
+  // 5. Entering 'recap' (category='off') keeps overlay hidden.
+  v.currentTime = 410;
+  player.updateSkipButton();
+  assert.equal(player.els.skipWrap.hidden, true);
+
+  player.destroy();
+});
+
+test('skip toast waits until playback finishes buffering/seeking before arming auto-hide timer', () => {
+  const { context, host } = loadPlayerSandbox();
+  const player = new context.window.AniPlayer(host, { autoSkip: true });
+  const v = player.els.video;
+  player.els.autoNextCard.hidden = true;
+  v.duration = 1440;
+  v.currentTime = 15;
+  v.paused = false;
+  v.seeking = true;
+  v.readyState = 1;
+  v.pause = () => {};
+  v.load = () => {};
+
+  player.setSkipSegments([
+    { skip_id: '44444444-4444-4111-8111-444444444444', type: 'op', start_time: 10, end_time: 100 },
+  ]);
+
+  player.updateSkipButton();
+  assert.equal(v.currentTime, 100);
+  assert.equal(player.els.skipToast.hidden, false);
+  assert.equal(player._skipToastWaitingForPlay, true);
+  assert.equal(player.skipToastTimer, null);
+
+  v.dispatchEvent('waiting');
+  v.dispatchEvent('stalled');
+  assert.equal(player.skipToastTimer, null);
+  assert.equal(player._skipToastWaitingForPlay, true);
+
+  v.seeking = false;
+  v.readyState = 4;
+  v.dispatchEvent('playing');
+  assert.equal(player._skipToastWaitingForPlay, false);
+  assert.notEqual(player.skipToastTimer, null);
+
+  // Buffering or pausing clears the active timer until playback resumes.
+  v.readyState = 2;
+  v.dispatchEvent('waiting');
+  assert.equal(player.skipToastTimer, null);
+  assert.equal(player._skipToastWaitingForPlay, true);
+
+  v.readyState = 4;
+  v.paused = true;
+  v.dispatchEvent('pause');
+  assert.equal(player.skipToastTimer, null);
+
+  v.paused = false;
+  v.dispatchEvent('playing');
+  assert.equal(player._skipToastWaitingForPlay, false);
+  assert.notEqual(player.skipToastTimer, null);
+
+  player.destroy();
+});

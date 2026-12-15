@@ -1,0 +1,324 @@
+openapi: 3.0.0
+paths:
+  /v2/skip-times/vote/{skipId}:
+    post:
+      description: Upvotes or downvotes the skip time
+      operationId: SkipTimesControllerV2_voteSkipTime_v2
+      parameters:
+        - name: skipId
+          required: true
+          in: path
+          description: Skip time UUID
+          schema:
+            format: uuid
+            pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PostVoteRequestBodyV2"
+      responses:
+        "201":
+          description: Success message
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PostVoteResponseV2"
+      summary: ""
+      tags:
+        - skip-times
+  /v2/skip-times/{animeId}/{episodeNumber}:
+    get:
+      description: Retrieves the opening or ending skip times for a specific anime episode
+      operationId: SkipTimesControllerV2_getSkipTimes_v2
+      parameters:
+        - name: animeId
+          required: true
+          in: path
+          description: MAL id of the anime to get
+          schema:
+            minimum: 1
+            maximum: 9007199254740991
+            type: integer
+        - name: episodeNumber
+          required: true
+          in: path
+          description: Episode number to get
+          schema:
+            minimum: 0
+            type: number
+        - name: types
+          required: true
+          in: query
+          description: Type of skip time to get
+          schema:
+            type: array
+            items:
+              type: string
+              enum:
+                - op
+                - ed
+                - mixed-op
+                - mixed-ed
+                - recap
+        - name: episodeLength
+          required: true
+          in: query
+          description: Approximate episode length to search for. If the input is 0, it
+            will return all episodes
+          schema:
+            minimum: 0
+            type: number
+      responses:
+        "200":
+          description: Skip times object(s)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetSkipTimesResponseV2"
+      summary: ""
+      tags:
+        - skip-times
+    post:
+      description: Creates the opening or ending skip times for a specific anime episode
+      operationId: SkipTimesControllerV2_createSkipTime_v2
+      parameters:
+        - name: animeId
+          required: true
+          in: path
+          description: MAL id of the anime to create a new skip time for
+          schema:
+            minimum: 1
+            maximum: 9007199254740991
+            type: integer
+        - name: episodeNumber
+          required: true
+          in: path
+          description: Episode number of the anime to create a new skip time for
+          schema:
+            minimum: 0
+            type: number
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PostCreateSkipTimeRequestBodyV2"
+      responses:
+        "200":
+          description: An object containing the skip time parameters
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PostCreateSkipTimeResponseV2"
+      summary: ""
+      tags:
+        - skip-times
+  /v2/relation-rules/{animeId}:
+    get:
+      description: Retrieves anime episode number redirection rules
+      operationId: RelationRulesControllerV2_getRules_v2
+      parameters:
+        - name: animeId
+          required: true
+          in: path
+          description: MAL id of the anime to get rules for
+          schema:
+            minimum: 1
+            maximum: 9007199254740991
+            type: integer
+      responses:
+        "200":
+          description: Rules object
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetRelationRulesResponseV2"
+      summary: ""
+      tags:
+        - relation-rules
+info:
+  title: aniskip-api
+  description: Provides the opening and ending skip times for the Aniskip extension
+  version: 2.5.1
+  contact: {}
+tags: []
+servers:
+  - url: /
+components:
+  schemas:
+    PostVoteRequestBodyV2:
+      type: object
+      properties:
+        voteType:
+          type: string
+          enum:
+            - upvote
+            - downvote
+      required:
+        - voteType
+    PostVoteResponseV2:
+      type: object
+      properties:
+        statusCode:
+          type: number
+        message:
+          type: string
+      required:
+        - statusCode
+        - message
+    GetSkipTimesResponseV2:
+      type: object
+      properties:
+        statusCode:
+          type: number
+        message:
+          type: string
+        found:
+          type: boolean
+        results:
+          type: array
+          items:
+            type: object
+            properties:
+              interval:
+                type: object
+                properties:
+                  startTime:
+                    type: number
+                    minimum: 0
+                  endTime:
+                    type: number
+                    minimum: 0
+                required:
+                  - startTime
+                  - endTime
+              skipType:
+                type: string
+                enum:
+                  - op
+                  - ed
+                  - mixed-op
+                  - mixed-ed
+                  - recap
+              skipId:
+                type: string
+                format: uuid
+                pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$
+              episodeLength:
+                type: number
+                minimum: 0
+            required:
+              - interval
+              - skipType
+              - skipId
+              - episodeLength
+      required:
+        - statusCode
+        - message
+        - found
+        - results
+    PostCreateSkipTimeRequestBodyV2:
+      type: object
+      properties:
+        skipType:
+          type: string
+          enum:
+            - op
+            - ed
+            - mixed-op
+            - mixed-ed
+            - recap
+        providerName:
+          type: string
+          maxLength: 64
+        startTime:
+          type: number
+          minimum: 0
+        endTime:
+          type: number
+          minimum: 0
+        episodeLength:
+          type: number
+          minimum: 0
+        submitterId:
+          type: string
+          format: uuid
+          pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$
+      required:
+        - skipType
+        - providerName
+        - startTime
+        - endTime
+        - episodeLength
+        - submitterId
+    PostCreateSkipTimeResponseV2:
+      type: object
+      properties:
+        statusCode:
+          type: number
+        message:
+          type: string
+        skipId:
+          type: string
+          format: uuid
+          pattern: ^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$
+      required:
+        - statusCode
+        - message
+        - skipId
+    GetRelationRulesResponseV2:
+      type: object
+      properties:
+        statusCode:
+          type: number
+        message:
+          type: string
+        found:
+          type: boolean
+        rules:
+          type: array
+          items:
+            type: object
+            properties:
+              from:
+                type: object
+                properties:
+                  start:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  end:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                required:
+                  - start
+              to:
+                type: object
+                properties:
+                  start:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  end:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  malId:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                required:
+                  - start
+                  - malId
+            required:
+              - from
+              - to
+      required:
+        - statusCode
+        - message
+        - found
+        - rules

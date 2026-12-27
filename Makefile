@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 NAME        := ani-web
-VERSION     ?= 0.4.1
+VERSION     ?= 0.4.2
 GO          ?= go
 GOFLAGS     ?=
 GO_LDFLAGS  ?= -X main.version=$(VERSION)

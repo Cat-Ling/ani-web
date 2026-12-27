@@ -289,6 +289,7 @@
 
         if (candMods.has('signs') && !prefMods.has('signs')) score -= 260;
         if (candMods.has('sdh') && !prefMods.has('sdh')) score -= 80;
+        if (!subtitles[i] || !subtitles[i].borrowed) score += 120;
 
         if (score > bestScore) {
           bestScore = score;
@@ -299,12 +300,128 @@
       if (bestIdx >= 0) return bestIdx;
     }
 
-    let defIdx = subtitles.findIndex((s) => s && s.default);
-    if (defIdx < 0) {
-      defIdx = parsedTracks.findIndex((t) => t.baseLang === 'en');
-    }
+    let defIdx = subtitles.findIndex((s) => s && !s.borrowed && s.default);
+    if (defIdx < 0) defIdx = parsedTracks.findIndex((t, i) => !subtitles[i]?.borrowed && t.baseLang === 'en');
+    if (defIdx < 0) defIdx = subtitles.findIndex((s) => s && s.default);
+    if (defIdx < 0) defIdx = parsedTracks.findIndex((t) => t.baseLang === 'en');
     if (defIdx < 0) defIdx = 0;
     return defIdx;
+  }
+
+  function extractStreamSubtitles(st) {
+    if (!st || typeof st !== 'object') return [];
+    const list = Array.isArray(st.subtitles) ? st.subtitles.filter((s) => s && (s.proxy_url || s.raw_url)) : [];
+    if (list.length) return list;
+    if (st.proxy_subtitle_url) {
+      return [{ label: 'English', language: 'en', proxy_url: st.proxy_subtitle_url, default: true }];
+    }
+    return [];
+  }
+
+  function resolveSubtitlesForStream(stream, allSources = [], pref = null) {
+    const rawNative = extractStreamSubtitles(stream);
+    const seenUrls = new Set();
+    const tracks = [];
+    const addTrack = (sub, borrowed, sourceServer) => {
+      const urlKey = String(sub.raw_url || sub.proxy_url || '').trim();
+      if (!urlKey || seenUrls.has(urlKey)) return false;
+      seenUrls.add(urlKey);
+      tracks.push(Object.assign({}, sub, {
+        borrowed: Boolean(borrowed),
+        source_server: borrowed ? String(sourceServer || 'other') : '',
+      }));
+      return true;
+    };
+
+    for (const sub of rawNative) {
+      addTrack(sub, false, '');
+    }
+    const nativeCount = tracks.length;
+
+    const sources = Array.isArray(allSources) ? allSources : [];
+    const curProv = String((stream && stream.provider) || '').trim().toLowerCase();
+    const prefLang = pref ? parseSubtitleTrack({
+      label: pref.label || '',
+      language: pref.language || pref.base_lang || pref.baseLang || '',
+    }, 0).baseLang : '';
+
+    const donors = [];
+    for (const st of sources) {
+      if (!st || st === stream) continue;
+      const stSubs = extractStreamSubtitles(st);
+      if (!stSubs.length) continue;
+      const stProv = String(st.provider || '').trim().toLowerCase();
+      let score = Math.min(50, stSubs.length * 5);
+      if (curProv && stProv && stProv === curProv) score += 1000;
+      const parsed = stSubs.map((s, idx) => parseSubtitleTrack(s, idx));
+      if (prefLang && parsed.some((p) => p.baseLang === prefLang)) score += 300;
+      if (parsed.some((p) => p.baseLang === 'en' && !p.modifiers.includes('signs'))) score += 200;
+      donors.push({
+        stream: st,
+        subs: stSubs,
+        parsed,
+        label: String(st.server || st.provider || 'other').trim() || 'other',
+        score,
+      });
+    }
+    donors.sort((a, b) => b.score - a.score);
+
+    if (!donors.length) {
+      return { tracks, borrowedAny: false, nativeCount };
+    }
+
+    if (nativeCount === 0) {
+      const primary = donors[0];
+      for (const sub of primary.subs) {
+        addTrack(sub, true, primary.label);
+      }
+      let extraDonors = 0;
+      for (let d = 1; d < donors.length && extraDonors < 2; d++) {
+        const donor = donors[d];
+        let addedFromDonor = false;
+        if (pref) {
+          const idx = findBestSubtitleIndex(donor.subs, pref);
+          if (idx >= 0 && addTrack(donor.subs[idx], true, donor.label)) {
+            addedFromDonor = true;
+          }
+        }
+        const enIdx = donor.parsed.findIndex((p) => p.baseLang === 'en' && !p.modifiers.includes('signs'));
+        if (enIdx >= 0 && addTrack(donor.subs[enIdx], true, donor.label)) {
+          addedFromDonor = true;
+        }
+        if (addedFromDonor) extraDonors += 1;
+      }
+    } else {
+      const nativeFullLangs = new Set();
+      const nativeAnyLangs = new Set();
+      for (const t of tracks) {
+        const p = parseSubtitleTrack(t, 0);
+        if (!p.baseLang) continue;
+        nativeAnyLangs.add(p.baseLang);
+        if (!p.modifiers.includes('signs')) nativeFullLangs.add(p.baseLang);
+      }
+      let usedDonors = 0;
+      for (let d = 0; d < donors.length && usedDonors < 2; d++) {
+        const donor = donors[d];
+        let addedFromDonor = false;
+        for (let i = 0; i < donor.subs.length; i++) {
+          const p = donor.parsed[i];
+          if (!p.baseLang) continue;
+          const missingLang = !nativeAnyLangs.has(p.baseLang);
+          const fillsFullEnglish = p.baseLang === 'en' && !p.modifiers.includes('signs') && !nativeFullLangs.has('en');
+          if (missingLang || fillsFullEnglish) {
+            if (addTrack(donor.subs[i], true, donor.label)) {
+              nativeAnyLangs.add(p.baseLang);
+              if (!p.modifiers.includes('signs')) nativeFullLangs.add(p.baseLang);
+              addedFromDonor = true;
+            }
+          }
+        }
+        if (addedFromDonor) usedDonors += 1;
+      }
+    }
+
+    return { tracks, borrowedAny: tracks.some((t) => t.borrowed), nativeCount };
   }
 
   function findPreferredStreamIndex(streams, pref, fallbackIdx = 0) {
@@ -2103,13 +2220,13 @@
     }
 
     loadSubtitlesForStream(stream) {
-      this.subtitles = Array.isArray(stream.subtitles) ? stream.subtitles : [];
+      const savedPref = readSavedSubtitlePref();
+      const resolved = resolveSubtitlesForStream(stream, this.sources, savedPref);
+      this.subtitles = resolved.tracks;
+      this._triedSubUrls = new Set();
+      this._borrowedNoticeSession = -1;
       this.subCues = [];
       this.els.subLayer.innerHTML = '';
-
-      if (!this.subtitles.length && stream.proxy_subtitle_url) {
-        this.subtitles = [{ label: 'English', language: 'en', proxy_url: stream.proxy_subtitle_url, default: true }];
-      }
 
       if (!this.subtitles.length) {
         this.activeSubIdx = -1;
@@ -2118,7 +2235,6 @@
         return;
       }
 
-      const savedPref = readSavedSubtitlePref();
       const defIdx = findBestSubtitleIndex(this.subtitles, savedPref);
 
       this.lastSubIdx = defIdx >= 0 ? defIdx : 0;
@@ -2182,17 +2298,56 @@
       this.subCues = [];
       this.els.subLayer.innerHTML = '';
       if (!url) return;
+      if (!this._triedSubUrls) this._triedSubUrls = new Set();
+      this._triedSubUrls.add(url);
+
+      const tryFallback = () => {
+        if (opts && opts._isFallback) return false;
+        const targetLang = parseSubtitleTrack(track, 0).baseLang;
+        const fallbackIdx = this.subtitles.findIndex((cand, i) => {
+          if (i === idx) return false;
+          const u = cand.proxy_url || cand.raw_url;
+          if (!u || this._triedSubUrls.has(u)) return false;
+          return !targetLang || parseSubtitleTrack(cand, 0).baseLang === targetLang;
+        });
+        if (fallbackIdx >= 0) {
+          this.selectSubtitleTrack(fallbackIdx, { userInitiated: false, _isFallback: true });
+          return true;
+        }
+        return false;
+      };
+
       const session = this.sourceSession;
       const signal = this._sessionAbort ? this._sessionAbort.signal : undefined;
       try {
         const res = await fetch(url, signal ? { signal } : undefined);
-        if (!res.ok || session !== this.sourceSession || idx !== this.activeSubIdx || this.destroyed) return;
+        if (session !== this.sourceSession || idx !== this.activeSubIdx || this.destroyed) return;
+        if (!res.ok) {
+          tryFallback();
+          return;
+        }
         const text = await res.text();
         if (session !== this.sourceSession || idx !== this.activeSubIdx || this.destroyed) return;
-        this.subCues = parseVTT(text);
+        const cues = parseVTT(text);
+        if (!cues.length) {
+          tryFallback();
+          return;
+        }
+        this.subCues = cues;
         this.renderActiveSubtitle();
+        if (
+          track.borrowed &&
+          track.source_server &&
+          !(opts && opts.silentBorrowedNotice) &&
+          this._borrowedNoticeSession !== this.sourceSession
+        ) {
+          this._borrowedNoticeSession = this.sourceSession;
+          this.showPill(`Subtitles borrowed from ${track.source_server}`);
+        }
       } catch {
-        // Non-fatal: subtitle track unavailable
+        if (session === this.sourceSession && idx === this.activeSubIdx && !this.destroyed) {
+          tryFallback();
+        }
       }
     }
 
@@ -3493,6 +3648,7 @@
           </div>
         `;
       } else if (this.menuView === 'subtitles') {
+        const activeBorrowed = this.activeSubIdx >= 0 && this.subtitles[this.activeSubIdx] && this.subtitles[this.activeSubIdx].borrowed;
         pop.innerHTML = `
           <button type="button" class="pop-back" data-nav="main">${ICONS.chevronLeft}<span>Subtitles</span></button>
           <div class="pop-list">
@@ -3501,10 +3657,17 @@
             </button>
             ${this.subtitles.map((s, i) => `
               <button type="button" class="pop-row ${i === this.activeSubIdx ? 'is-selected' : ''}" data-sub="${i}">
-                <span>${escHtml(s.label || s.language || `Track ${i + 1}`)}</span>
+                <span>${escHtml(s.label || s.language || `Track ${i + 1}`)}${s.borrowed && s.source_server ? `<span class="pop-sub-src">from ${escHtml(s.source_server)}</span>` : ''}</span>
                 <span class="pop-check">${i === this.activeSubIdx ? ICONS.check : ''}</span>
               </button>
             `).join('')}
+            ${activeBorrowed ? `
+              <div class="pop-sep" role="separator"></div>
+              <button type="button" class="pop-row" data-nav="substyle">
+                <span>Adjust Sync / Style</span>
+                <span class="pop-val">${this.subDelaySec.toFixed(1)}s ${ICONS.chevronRight}</span>
+              </button>
+            ` : ''}
           </div>
         `;
       } else if (this.menuView === 'substyle') {
@@ -3710,6 +3873,21 @@
     }
   }
 
+  function cleanSubtitleCueText(raw) {
+    let s = String(raw || '');
+    s = s.replace(/\{\\[^}]*\}/g, '');
+    s = s.replace(/<br\s*\/?>/gi, '\n');
+    s = s.replace(/<[^>]+>/g, '');
+    s = s.replace(/\\\\[nN]|\\[nN]/g, '\n');
+    s = s.replace(/\\\\h|\\h/g, ' ');
+    s = s.replace(/[ \t]*\/[nN](?=$|[ \tA-Z\u2E80-\u9FFF\u3040-\u30FF("'“‘—–-])[ \t]*/g, '\n');
+    return decodeVTTEntities(s)
+      .split('\n')
+      .map((line) => line.trim())
+      .join('\n')
+      .trim();
+  }
+
   function parseVTT(text) {
     const cues = [];
     const blocks = text.replace(/\r\n/g, '\n').split(/\n\n+/);
@@ -3721,7 +3899,7 @@
       if (parts.length < 2) continue;
       const start = parseVTTTime(parts[0].trim());
       const end = parseVTTTime(parts[1].trim().split(/\s+/)[0]);
-      const content = decodeVTTEntities(lines.slice(timeIdx + 1).join('\n').replace(/<[^>]+>/g, '').trim());
+      const content = cleanSubtitleCueText(lines.slice(timeIdx + 1).join('\n'));
       if (Number.isFinite(start) && Number.isFinite(end) && content) {
         cues.push({ start, end, text: content });
       }
@@ -3744,6 +3922,7 @@
   window.AniPlayerCleanEpisodeTitle = cleanEpisodeTitle;
   window.AniPlayerParseSubtitle = parseSubtitleTrack;
   window.AniPlayerMatchSubtitle = findBestSubtitleIndex;
+  window.AniPlayerResolveSubtitles = resolveSubtitlesForStream;
   window.AniPlayerMatchServer = findPreferredStreamIndex;
   window.AniPlayerParseVTT = parseVTT;
 })();

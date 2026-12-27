@@ -105,13 +105,28 @@ video/1080_variant
 func TestNormalizeSubtitleToVTT(t *testing.T) {
 	t.Parallel()
 
-	srt := "1\r\n00:01:02,345 --> 00:01:05,678\r\nHello world\r\n"
+	srt := "1\r\n00:01:02,345 --> 00:01:05,678\r\n{\\an8}Hello\\Nworld\\nagain<br/>done\r\n\r\n2\r\n00:01:06,000 --> 00:01:08,000\r\nLine 1 /n line 2/NLine 3 yes/no https://example.com/new\r\n"
 	vtt := string(server.NormalizeSubtitleToVTT([]byte(srt)))
 	if !strings.HasPrefix(vtt, "WEBVTT\n\n") {
 		t.Fatalf("missing WEBVTT header: %q", vtt)
 	}
 	if !strings.Contains(vtt, "00:01:02.345 --> 00:01:05.678") {
 		t.Fatalf("SRT timestamps not converted to VTT dots: %q", vtt)
+	}
+	if !strings.Contains(vtt, "Hello\nworld\nagain\ndone") {
+		t.Fatalf("expected escaped breaks and <br/> normalized in SRT: %q", vtt)
+	}
+	if !strings.Contains(vtt, "Line 1\nline 2\nLine 3 yes/no https://example.com/new") {
+		t.Fatalf("expected safe /n normalization preserving yes/no and URL: %q", vtt)
+	}
+
+	rawVTT := "WEBVTT\n\nNOTE ignore\\nthis\n\n00:00:01.000 --> 00:00:03.000\n{\\an8}A\\\\nB\\h/n C\n"
+	normVTT := string(server.NormalizeSubtitleToVTT([]byte(rawVTT)))
+	if !strings.Contains(normVTT, "NOTE ignore\\nthis") {
+		t.Fatalf("expected NOTE block preserved: %q", normVTT)
+	}
+	if !strings.Contains(normVTT, "A\nB\nC") {
+		t.Fatalf("expected WEBVTT cue escapes normalized: %q", normVTT)
 	}
 }
 

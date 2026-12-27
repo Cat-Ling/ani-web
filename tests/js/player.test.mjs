@@ -17,6 +17,7 @@ function makeEl(tag = 'div', id = '') {
     disabled: false,
     textContent: '',
     innerHTML: '',
+    dataset: {},
     style: { setProperty: () => {} },
     attributes: attrs,
     classList: {
@@ -290,9 +291,21 @@ test('skip type classification distinguishes mixed-op from endings and parses VT
 
 00:00:01.000 --> 00:00:03.500
 <i>&quot;Hello &amp; &#39;world&#39;&quot;</i>&nbsp;&lt;3
+
+00:00:04.000 --> 00:00:06.000
+{\\an8}First\\NSecond\\nThird<br/>Fourth
+
+00:00:07.000 --> 00:00:09.000
+Donghua /n line /N Break/NHere\\h!
+
+00:00:10.000 --> 00:00:12.000
+yes/no and https://example.com/new
 `);
-  assert.equal(cues.length, 1);
+  assert.equal(cues.length, 4);
   assert.equal(cues[0].text, `"Hello & 'world'" <3`);
+  assert.equal(cues[1].text, 'First\nSecond\nThird\nFourth');
+  assert.equal(cues[2].text, 'Donghua\nline\nBreak\nHere !');
+  assert.equal(cues[3].text, 'yes/no and https://example.com/new');
 });
 
 test('beginEpisodeTransition and auto-next Next button prevent double episode skips', () => {
@@ -645,6 +658,87 @@ test('unified skip scheduler fires via timer, guards readyState<3, cancels on lo
   ]);
   await new Promise((resolve) => setTimeout(resolve, 90));
   assert.equal(v.currentTime, 460);
+
+  player.destroy();
+});
+
+test('cross-stream subtitle borrowing prefers same provider, avoids duplicates, preserves native subs, and falls back on fetch error', async () => {
+  const { context, host } = loadPlayerSandbox();
+  const resolveSubs = context.window.AniPlayerResolveSubtitles;
+  const matchSub = context.window.AniPlayerMatchSubtitle;
+
+  const activeNoSubs = { server: 'hd-1', provider: 'zoro', proxy_url: '/a.mp4', subtitles: [] };
+  const donorOtherProv = {
+    server: 'kiwi',
+    provider: 'animepahe',
+    proxy_url: '/b.mp4',
+    subtitles: [{ label: 'English', language: 'en', proxy_url: '/sub/kiwi-en.vtt' }],
+  };
+  const donorSameProv = {
+    server: 'megacloud',
+    provider: 'zoro',
+    proxy_url: '/c.mp4',
+    subtitles: [
+      { label: 'English', language: 'en', proxy_url: '/sub/mc-en.vtt', default: true },
+      { label: 'Spanish', language: 'es', proxy_url: '/sub/mc-es.vtt' },
+    ],
+  };
+
+  // Case A: no native subs -> same-provider donor ranked first, backup donor English included.
+  const resA = resolveSubs(activeNoSubs, [activeNoSubs, donorOtherProv, donorSameProv], null);
+  assert.equal(resA.nativeCount, 0);
+  assert.equal(resA.borrowedAny, true);
+  assert.equal(resA.tracks[0].proxy_url, '/sub/mc-en.vtt');
+  assert.equal(resA.tracks[0].borrowed, true);
+  assert.equal(resA.tracks[0].source_server, 'megacloud');
+  assert.equal(resA.tracks.some((t) => t.proxy_url === '/sub/mc-es.vtt'), true);
+  assert.equal(resA.tracks.some((t) => t.proxy_url === '/sub/kiwi-en.vtt' && t.source_server === 'kiwi'), true);
+
+  // Case B: native English exists -> native wins selection; missing Spanish borrowed.
+  const activeWithEn = {
+    server: 'hd-1',
+    provider: 'zoro',
+    proxy_url: '/a.mp4',
+    subtitles: [{ label: 'English', language: 'en', proxy_url: '/sub/native-en.vtt' }],
+  };
+  const resB = resolveSubs(activeWithEn, [activeWithEn, donorSameProv], null);
+  assert.equal(resB.nativeCount, 1);
+  assert.equal(matchSub(resB.tracks, { label: 'English', language: 'en' }), 0);
+  assert.equal(resB.tracks.some((t) => t.proxy_url === '/sub/mc-es.vtt' && t.borrowed === true), true);
+  assert.equal(resB.tracks.some((t) => t.proxy_url === '/sub/mc-en.vtt'), false);
+
+  // Case C: fetch fallback switches from broken donor URL to backup donor URL cleanly.
+  const fetchedUrls = [];
+  context.fetch = async (url) => {
+    fetchedUrls.push(url);
+    if (url === '/sub/mc-en.vtt') {
+      return { ok: false, status: 404, text: async () => '' };
+    }
+    if (url === '/sub/kiwi-en.vtt') {
+      return {
+        ok: true,
+        status: 200,
+        text: async () => 'WEBVTT\n\n00:00:01.000 --> 00:00:04.000\nBackup line\n',
+      };
+    }
+    return { ok: false, status: 404, text: async () => '' };
+  };
+
+  const player = new context.window.AniPlayer(host, {});
+  const v = player.els.video;
+  v.load = () => {};
+  v.pause = () => {};
+  v.play = () => Promise.resolve();
+  v.canPlayType = () => '';
+  v.textTracks = [];
+  player.sources = [activeNoSubs, donorOtherProv, donorSameProv];
+  player.loadSubtitlesForStream(activeNoSubs);
+
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  assert.deepEqual(fetchedUrls, ['/sub/mc-en.vtt', '/sub/kiwi-en.vtt']);
+  assert.equal(player.subCues.length, 1);
+  assert.equal(player.subCues[0].text, 'Backup line');
+  assert.equal(player.subtitles[player.activeSubIdx].source_server, 'kiwi');
 
   player.destroy();
 });

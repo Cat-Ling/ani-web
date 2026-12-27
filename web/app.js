@@ -1892,7 +1892,7 @@
     if (typeof Worker !== 'undefined') {
       try {
         return await new Promise((resolve, reject) => {
-          const w = new Worker('/pow-worker.js?v=35');
+          const w = new Worker('/pow-worker.js?v=36');
           const finish = (fn, val) => {
             try { w.terminate(); } catch { /* ignore */ }
             fn(val);

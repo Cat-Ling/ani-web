@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Cat-Ling/ani-web/internal/httpx"
 )
@@ -405,37 +406,194 @@ func isSubtitleURI(rawURL string) bool {
 		strings.HasSuffix(p, ".ssa")
 }
 
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func cleanSubtitleCueLine(line string) string {
+	var b strings.Builder
+	b.Grow(len(line))
+	trimTrailingSpaces := func() {
+		s := b.String()
+		end := len(s)
+		for end > 0 && (s[end-1] == ' ' || s[end-1] == '\t') {
+			end--
+		}
+		if end != len(s) {
+			b.Reset()
+			b.WriteString(s[:end])
+		}
+	}
+	n := len(line)
+	for i := 0; i < n; {
+		ch := line[i]
+		// Strip ASS override blocks starting with {\ up to matching }.
+		if ch == '{' && i+1 < n && line[i+1] == '\\' {
+			if closeRel := strings.IndexByte(line[i+2:], '}'); closeRel >= 0 {
+				i += closeRel + 3
+				continue
+			}
+		}
+		// Replace <br>, <br/>, <br /> (case-insensitive) with newline.
+		if ch == '<' && i+3 < n && (line[i+1] == 'b' || line[i+1] == 'B') && (line[i+2] == 'r' || line[i+2] == 'R') {
+			j := i + 3
+			for j < n && (line[j] == ' ' || line[j] == '\t') {
+				j++
+			}
+			if j < n && line[j] == '/' {
+				j++
+			}
+			if j < n && line[j] == '>' {
+				trimTrailingSpaces()
+				b.WriteByte('\n')
+				i = j + 1
+				for i < n && (line[i] == ' ' || line[i] == '\t') {
+					i++
+				}
+				continue
+			}
+		}
+		// Replace double-escaped \\N, \\n, single-escaped \N, \n, and \h.
+		if ch == '\\' && i+1 < n {
+			next := line[i+1]
+			if next == '\\' && i+2 < n {
+				n2 := line[i+2]
+				if n2 == 'n' || n2 == 'N' {
+					trimTrailingSpaces()
+					b.WriteByte('\n')
+					i += 3
+					for i < n && (line[i] == ' ' || line[i] == '\t') {
+						i++
+					}
+					continue
+				}
+				if n2 == 'h' {
+					b.WriteByte(' ')
+					i += 3
+					continue
+				}
+			}
+			if next == 'n' || next == 'N' {
+				trimTrailingSpaces()
+				b.WriteByte('\n')
+				i += 2
+				for i < n && (line[i] == ' ' || line[i] == '\t') {
+					i++
+				}
+				continue
+			}
+			if next == 'h' {
+				b.WriteByte(' ')
+				i += 2
+				continue
+			}
+		}
+		// Replace safe forward-slash donghua breaks /n and /N without breaking yes/no or URLs.
+		if ch == '/' && i+1 < n && (line[i+1] == 'n' || line[i+1] == 'N') {
+			var prevRune rune
+			if i > 0 {
+				prevRune, _ = utf8.DecodeLastRuneInString(line[:i])
+			}
+			var nextRune rune
+			if i+2 < n {
+				nextRune, _ = utf8.DecodeRuneInString(line[i+2:])
+			}
+			safeNext := nextRune == 0 ||
+				nextRune == ' ' || nextRune == '\t' ||
+				(nextRune >= 'A' && nextRune <= 'Z') ||
+				nextRune >= 0x2E80 ||
+				strings.ContainsRune("(\"'“‘—–-", nextRune)
+			if safeNext && prevRune != '/' && prevRune != ':' {
+				trimTrailingSpaces()
+				b.WriteByte('\n')
+				i += 2
+				for i < n && (line[i] == ' ' || line[i] == '\t') {
+					i++
+				}
+				continue
+			}
+		}
+		b.WriteByte(ch)
+		i++
+	}
+	return b.String()
+}
+
 // NormalizeSubtitleToVTT ensures subtitle payloads are valid WebVTT for HTML5
 // <track> elements, converting SubRip (.srt) and SubStation Alpha (.ass/.ssa)
-// cues on the fly.
+// cues on the fly and normalizing escaped line breaks.
 func NormalizeSubtitleToVTT(raw []byte) []byte {
 	trimmed := bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 	text := strings.ReplaceAll(string(trimmed), "\r\n", "\n")
-	if trimmedText := strings.TrimSpace(text); strings.HasPrefix(trimmedText, "WEBVTT") {
-		return []byte(trimmedText + "\n")
-	}
-
 	if isASSSubtitle(text) {
 		return convertASSToVTT(text)
 	}
 
+	isVTT := strings.HasPrefix(strings.TrimSpace(text), "WEBVTT")
+	if isVTT {
+		text = strings.TrimSpace(text)
+	}
 	lines := strings.Split(text, "\n")
 	var b strings.Builder
 	b.Grow(len(text) + 16)
-	b.WriteString("WEBVTT\n\n")
-	for _, line := range lines {
-		if strings.Contains(line, " --> ") {
-			// Replace SRT millisecond commas (00:01:02,345) with VTT dots.
-			parts := strings.SplitN(line, " --> ", 2)
-			left := strings.Replace(parts[0], ",", ".", 1)
-			right := strings.Replace(parts[1], ",", ".", 1)
-			b.WriteString(left)
-			b.WriteString(" --> ")
-			b.WriteString(right)
+	if !isVTT {
+		b.WriteString("WEBVTT\n\n")
+	}
+
+	inMetaBlock := false
+	for i, line := range lines {
+		trim := strings.TrimSpace(line)
+		if isVTT && i == 0 {
+			b.WriteString(line)
 			b.WriteByte('\n')
 			continue
 		}
-		b.WriteString(line)
+		if trim == "" {
+			inMetaBlock = false
+			b.WriteByte('\n')
+			continue
+		}
+		if inMetaBlock {
+			b.WriteString(line)
+			b.WriteByte('\n')
+			continue
+		}
+		if isVTT && (strings.HasPrefix(trim, "NOTE") || strings.HasPrefix(trim, "STYLE") || strings.HasPrefix(trim, "REGION")) {
+			inMetaBlock = true
+			b.WriteString(line)
+			b.WriteByte('\n')
+			continue
+		}
+		if strings.Contains(line, " --> ") {
+			if !isVTT {
+				// Replace SRT millisecond commas (00:01:02,345) with VTT dots.
+				parts := strings.SplitN(line, " --> ", 2)
+				left := strings.Replace(parts[0], ",", ".", 1)
+				right := strings.Replace(parts[1], ",", ".", 1)
+				b.WriteString(left)
+				b.WriteString(" --> ")
+				b.WriteString(right)
+				b.WriteByte('\n')
+				continue
+			}
+			b.WriteString(line)
+			b.WriteByte('\n')
+			continue
+		}
+		if !isVTT && isAllDigits(trim) {
+			b.WriteString(line)
+			b.WriteByte('\n')
+			continue
+		}
+		b.WriteString(cleanSubtitleCueLine(line))
 		b.WriteByte('\n')
 	}
 	return []byte(b.String())

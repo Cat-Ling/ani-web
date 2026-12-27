@@ -1835,7 +1835,7 @@
       ['< / >', 'Playback speed'],
       [', / .', 'Step 1 frame'],
       [';', 'Mark skip start / end'],
-      ["'", 'Open AniSkip submit'],
+      ["'", 'Toggle AniSkip submit'],
       ['M', 'Mute / Unmute'],
       ['C', 'Toggle subtitles'],
       ['S', 'Skip OP / ED'],
@@ -1892,7 +1892,7 @@
     if (typeof Worker !== 'undefined') {
       try {
         return await new Promise((resolve, reject) => {
-          const w = new Worker('/pow-worker.js?v=34');
+          const w = new Worker('/pow-worker.js?v=35');
           const finish = (fn, val) => {
             try { w.terminate(); } catch { /* ignore */ }
             fn(val);
@@ -6341,9 +6341,10 @@
         state.aniskip = Object.assign({}, state.aniskip, { stats: nextStats });
         persistAniSkipSettings({ syncStatsOnly: true });
       },
-      onToggleMarkSkip: () => toggleMarkSkipSegment(),
-      onCancelMarkSkip: () => cancelMarkingSkipSegment(),
-      onOpenSubmitSkip: (curSec) => openSubmitSkipBar(curSec),
+      onOpenSubmitSkip: (curSec) => {
+        if (submitPanelOpen) closeSubmitSkipBar();
+        else openSubmitSkipBar(curSec);
+      },
       onDurationKnown: (dur) => {
         if (detailMalId > 0 && skipResolvedForEp !== episode && Number.isFinite(dur) && dur > 20) {
           loadSkipForCurrentEpisode(epAbort.signal, dur);
@@ -6487,8 +6488,7 @@
       return vid && Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : 0;
     };
 
-    let draftSeq = 0;
-    let draftSegments = [];
+    let draftSegment = null;
     let submitPanelOpen = false;
     let activeStep = 0.1;
     let submitHintError = '';
@@ -6497,46 +6497,35 @@
 
     const getSubmitHostEl = () => {
       const inPlayer = player && player.els && player.els.skipEditorHost;
-      if (inPlayer && (isFullscreenActive() || !isMobileSheetViewport())) {
-        return { active: inPlayer, inactive: submitBarEl };
+      if (inPlayer && isFullscreenActive()) {
+        return { active: inPlayer, inactive: submitBarEl, isFullscreen: true };
       }
-      return { active: submitBarEl, inactive: inPlayer };
+      return { active: submitBarEl, inactive: inPlayer, isFullscreen: false };
     };
 
     const guessSkipCategory = (startSec) => {
       const dur = getEpisodeDuration();
       if (dur > 30 && startSec >= dur * 0.65) return 'ed';
-      const all = (Array.isArray(player.skipSegments) ? player.skipSegments : []).concat(draftSegments);
-      const hasOp = all.some((s) => s.type === 'op' || s.type === 'mixed-op');
-      const hasEd = all.some((s) => s.type === 'ed' || s.type === 'mixed-ed');
+      const existing = Array.isArray(player.skipSegments) ? player.skipSegments : [];
+      const hasOp = existing.some((s) => s.type === 'op' || s.type === 'mixed-op');
+      const hasEd = existing.some((s) => s.type === 'ed' || s.type === 'mixed-ed');
       if (hasOp && !hasEd && dur > 30 && startSec >= dur * 0.4) return 'ed';
       return 'op';
     };
 
-    const isCreatingDraft = () => {
-      const last = draftSegments[draftSegments.length - 1];
-      return Boolean(last && !Number.isFinite(last.end_time));
-    };
-
-    const syncDraftsToPlayer = () => {
-      if (player && typeof player.setDraftSkipSegments === 'function') {
-        player.setDraftSkipSegments(draftSegments);
+    const syncDraftToPlayer = () => {
+      if (player && typeof player.setDraftSkipSegment === 'function') {
+        player.setDraftSkipSegment(draftSegment);
       }
       if (player && typeof player.setSkipEditorState === 'function') {
-        player.setSkipEditorState({
-          creating: isCreatingDraft(),
-          draftCount: draftSegments.length,
-          editorOpen: submitPanelOpen,
-        });
+        player.setSkipEditorState({ editorOpen: submitPanelOpen });
       }
     };
 
-    const closeSubmitSkipBar = ({ clearDrafts = false } = {}) => {
+    const closeSubmitSkipBar = () => {
       submitPanelOpen = false;
       submitHintError = '';
-      if (clearDrafts) {
-        draftSegments = [];
-      }
+      draftSegment = null;
       if (player && player.els && player.els.skipEditorHost) {
         player.els.skipEditorHost.hidden = true;
         player.els.skipEditorHost.innerHTML = '';
@@ -6545,7 +6534,7 @@
         submitBarEl.hidden = true;
         submitBarEl.innerHTML = '';
       }
-      syncDraftsToPlayer();
+      syncDraftToPlayer();
     };
 
     const toggleMarkSkipSegment = () => {
@@ -6556,42 +6545,33 @@
         return;
       }
       const cur = Math.round(Math.max(0, player.getCurrentTime()) * 1000) / 1000;
-      const last = draftSegments[draftSegments.length - 1];
-      if (last && !Number.isFinite(last.end_time)) {
-        const s = Math.min(last.start_time, cur);
-        const e = Math.max(last.start_time, cur);
-        last.start_time = s;
-        last.end_time = e;
-        last.editing = false;
-        syncDraftsToPlayer();
-        player.showPill(`Segment: ${client.formatTimestamp(s, true)} – ${client.formatTimestamp(e, true)} · press ' to submit`);
+      if (draftSegment && !Number.isFinite(draftSegment.end_time)) {
+        const s = Math.min(draftSegment.start_time, cur);
+        const e = Math.max(draftSegment.start_time, cur);
+        draftSegment.start_time = s;
+        draftSegment.end_time = e;
+        submitPanelOpen = true;
+        submitHintError = '';
+        syncDraftToPlayer();
+        renderSubmitPanel({ scrollIntoView: true });
+        player.showPill(`End set: ${client.formatTimestamp(e, true)}`);
       } else {
-        draftSegments.push({
-          id: `d${++draftSeq}`,
+        draftSegment = {
           type: guessSkipCategory(cur),
           start_time: cur,
           end_time: NaN,
-          editing: false,
-        });
-        syncDraftsToPlayer();
-        player.showPill(`Start marked: ${client.formatTimestamp(cur, true)} · press ; for end`);
-      }
-      if (submitPanelOpen) renderSubmitPanel();
-    };
-
-    const cancelMarkingSkipSegment = () => {
-      if (!isCreatingDraft()) return;
-      draftSegments.pop();
-      syncDraftsToPlayer();
-      player.showPill('Cancelled mark');
-      if (submitPanelOpen) {
-        if (!draftSegments.length) closeSubmitSkipBar();
-        else renderSubmitPanel();
+        };
+        submitPanelOpen = true;
+        submitHintError = '';
+        syncDraftToPlayer();
+        renderSubmitPanel({ scrollIntoView: true });
+        player.showPill(`Start set: ${client.formatTimestamp(cur, true)} · press ; for end`);
       }
     };
 
     const validateDraftRange = (item) => {
       const client = window.AniSkipClient;
+      if (!item) return { text: '', error: false, validComplete: false, validStart: false };
       const dur = getEpisodeDuration();
       const sSec = item.start_time;
       const eSec = item.end_time;
@@ -6599,7 +6579,7 @@
         return { text: 'Invalid start', error: true, validComplete: false, validStart: false };
       }
       if (!Number.isFinite(eSec)) {
-        return { text: 'Mark end (;)', error: false, validComplete: false, validStart: true };
+        return { text: 'Set end', error: false, validComplete: false, validStart: true };
       }
       if (eSec <= sSec) {
         return { text: 'End ≤ start', error: true, validComplete: false, validStart: true };
@@ -6613,10 +6593,10 @@
       return { text: client.formatTimestamp(eSec - sSec, true), error: false, validComplete: true, validStart: true };
     };
 
-    const renderSubmitPanel = () => {
+    const renderSubmitPanel = ({ scrollIntoView = false } = {}) => {
       const client = window.AniSkipClient;
-      if (!client || !submitPanelOpen) return;
-      const { active: hostEl, inactive: otherEl } = getSubmitHostEl();
+      if (!client || !submitPanelOpen || !draftSegment) return;
+      const { active: hostEl, inactive: otherEl, isFullscreen } = getSubmitHostEl();
       if (otherEl) {
         otherEl.hidden = true;
         otherEl.innerHTML = '';
@@ -6624,153 +6604,169 @@
       if (!hostEl) return;
 
       const dur = getEpisodeDuration();
-      const defaultHint = 'Scroll / ↑↓: 10ms · Shift 1ms · Ctrl 0.1s · ; mark · ,/. frame';
-      const completeCount = draftSegments.filter((it) => validateDraftRange(it).validComplete).length;
-      const autoExpandSingle = draftSegments.length === 1;
+      const defaultHint = 'Wheel or ↑/↓ on time: 10ms · Shift 1ms · Ctrl 0.1s · Ctrl+Shift 1s · Frame step: , / .';
+      const vState = validateDraftRange(draftSegment);
+      const startStr = Number.isFinite(draftSegment.start_time) ? client.formatTimestamp(draftSegment.start_time, true) : '';
+      const endStr = Number.isFinite(draftSegment.end_time) ? client.formatTimestamp(draftSegment.end_time, true) : '';
+      const canPrev = Number.isFinite(draftSegment.start_time) && Number.isFinite(draftSegment.end_time) && draftSegment.end_time > draftSegment.start_time;
 
       hostEl.hidden = false;
       hostEl.innerHTML = `
-        <div class="skip-ed-card" role="region" aria-label="AniSkip submission editor">
-          <div class="skip-ed-head">
-            <div class="aniskip-submit-title">${ICONS.scissors}<span>AniSkip · EP ${esc(episode)}</span></div>
-            <div class="aniskip-submit-head-right">
-              <button type="button" class="btn btn-secondary btn-xs" id="as-sub-add" title="Add segment at current time">+ Mark</button>
-              <button type="button" class="btn btn-secondary btn-xs btn-icon" id="as-sub-close" aria-label="Hide editor">${ICONS.close}</button>
+        <div class="as-ed" role="region" aria-label="Submit AniSkip segment">
+          <div class="as-ed-head">
+            <div class="aniskip-submit-title">
+              ${ICONS.scissors}<span>Submit AniSkip · EP ${esc(episode)}</span>
+              <span class="aniskip-submit-len ${vState.error ? 'is-error' : ''}" id="as-sub-len">${esc(vState.text)}</span>
+            </div>
+            <div class="as-ed-head-right">
+              <div class="aniskip-seg-ctrl" role="group" aria-label="Nudge step size">
+                ${[0.001, 0.01, 0.1, 1].map((v) => `<button type="button" data-as-step="${v}" class="${activeStep === v ? 'is-active' : ''}">${v < 0.1 ? `${v * 1000}ms` : `${v}s`}</button>`).join('')}
+              </div>
+              <button type="button" class="btn btn-secondary btn-xs btn-icon" id="as-sub-close" aria-label="Close submit editor">${ICONS.close}</button>
             </div>
           </div>
-          <div class="skip-ed-stepbar">
-            <span class="skip-ed-steplabel">Step</span>
-            <div class="aniskip-seg-ctrl" role="group" aria-label="Nudge step size">
-              ${[0.001, 0.01, 0.1, 1].map((v) => `<button type="button" data-as-step="${v}" class="${activeStep === v ? 'is-active' : ''}">${v < 0.1 ? `${v * 1000}ms` : `${v}s`}</button>`).join('')}
+
+          <div class="as-ed-fields">
+            <label class="as-ed-field is-type">
+              <span class="as-ed-label">Type</span>
+              <select class="filter-select" id="as-sub-type">
+                ${client.SKIP_TYPES.map((t) => `<option value="${t}" ${draftSegment.type === t ? 'selected' : ''}>${esc(client.getTypeMeta(t).label)}</option>`).join('')}
+              </select>
+            </label>
+
+            <div class="as-ed-field is-start">
+              <span class="as-ed-label">Start</span>
+              <div class="as-ed-stepper">
+                <button type="button" class="btn btn-secondary btn-xs" id="as-sub-start-minus" aria-label="Decrease start time">−</button>
+                <input type="text" class="filter-input as-ed-time" id="as-sub-start" inputmode="decimal" spellcheck="false" autocomplete="off" value="${esc(startStr)}" placeholder="m:ss.sss" aria-label="Start timestamp">
+                <button type="button" class="btn btn-secondary btn-xs" id="as-sub-start-plus" aria-label="Increase start time">+</button>
+              </div>
+              <div class="as-ed-quick">
+                <button type="button" class="btn btn-secondary btn-xs" id="as-sub-start-now">Now</button>
+                <button type="button" class="btn btn-secondary btn-xs" id="as-sub-start-zero" title="Set Start to 0:00.000">0:00</button>
+              </div>
+            </div>
+
+            <div class="as-ed-field is-end">
+              <span class="as-ed-label">End</span>
+              <div class="as-ed-stepper">
+                <button type="button" class="btn btn-secondary btn-xs" id="as-sub-end-minus" aria-label="Decrease end time">−</button>
+                <input type="text" class="filter-input as-ed-time" id="as-sub-end" inputmode="decimal" spellcheck="false" autocomplete="off" value="${esc(endStr)}" placeholder="m:ss.sss" aria-label="End timestamp">
+                <button type="button" class="btn btn-secondary btn-xs" id="as-sub-end-plus" aria-label="Increase end time">+</button>
+              </div>
+              <div class="as-ed-quick">
+                <button type="button" class="btn btn-secondary btn-xs" id="as-sub-end-now">Now</button>
+                <button type="button" class="btn btn-secondary btn-xs" id="as-sub-plus90" title="Set End = Start + 90s">+90s</button>
+                <button type="button" class="btn btn-secondary btn-xs" id="as-sub-end-eof" ${dur > 0 ? '' : 'disabled'} title="Set End to episode duration">Video End</button>
+              </div>
             </div>
           </div>
-          <div class="skip-ed-list">
-            ${draftSegments.map((item, idx) => {
-              const meta = client.getTypeMeta(item.type);
-              const vState = validateDraftRange(item);
-              const expanded = Boolean(item.editing || autoExpandSingle);
-              const startStr = Number.isFinite(item.start_time) ? client.formatTimestamp(item.start_time, true) : '';
-              const endStr = Number.isFinite(item.end_time) ? client.formatTimestamp(item.end_time, true) : '';
-              return `
-                <div class="skip-ed-item" data-as-item="${idx}">
-                  <div class="skip-ed-summary">
-                    <button type="button" class="skip-ed-range" data-as-toggle-edit="${idx}" title="Click to edit timestamps">
-                      <span class="aniskip-dot ${meta.markerClass}"></span>
-                      <span class="skip-ed-times">${esc(startStr || '0:00.000')} – ${esc(endStr || '...')}</span>
-                    </button>
-                    <span class="aniskip-submit-len ${vState.error ? 'is-error' : ''}" data-as-len="${idx}">${esc(vState.text)}</span>
-                  </div>
-                  <div class="skip-ed-catrow">
-                    <select class="filter-select skip-ed-select" data-as-type="${idx}" aria-label="Segment type">
-                      ${client.SKIP_TYPES.map((t) => `<option value="${t}" ${item.type === t ? 'selected' : ''}>${esc(client.getTypeMeta(t).label)}</option>`).join('')}
-                    </select>
-                  </div>
-                  ${expanded ? `
-                    <div class="skip-ed-inputs">
-                      <div class="aniskip-time-group">
-                        <span class="skip-ed-inlabel">Start</span>
-                        <button type="button" class="btn btn-secondary btn-xs" data-as-zero="${idx}" title="Set Start to 0:00.000">0:00</button>
-                        <button type="button" class="btn btn-secondary btn-xs" data-as-start-now="${idx}">Now</button>
-                        <button type="button" class="btn btn-secondary btn-xs" data-as-nudge="${idx}:start:-1" aria-label="Decrease start">−</button>
-                        <input type="text" class="filter-input aniskip-time-input" data-as-in="${idx}:start" inputmode="decimal" spellcheck="false" autocomplete="off" value="${esc(startStr)}" aria-label="Start timestamp">
-                        <button type="button" class="btn btn-secondary btn-xs" data-as-nudge="${idx}:start:1" aria-label="Increase start">+</button>
-                      </div>
-                      <div class="aniskip-time-group">
-                        <span class="skip-ed-inlabel">End</span>
-                        <button type="button" class="btn btn-secondary btn-xs" data-as-nudge="${idx}:end:-1" aria-label="Decrease end">−</button>
-                        <input type="text" class="filter-input aniskip-time-input" data-as-in="${idx}:end" inputmode="decimal" spellcheck="false" autocomplete="off" value="${esc(endStr)}" placeholder="m:ss.sss" aria-label="End timestamp">
-                        <button type="button" class="btn btn-secondary btn-xs" data-as-nudge="${idx}:end:1" aria-label="Increase end">+</button>
-                        <button type="button" class="btn btn-secondary btn-xs" data-as-end-now="${idx}">Now</button>
-                        <button type="button" class="btn btn-secondary btn-xs" data-as-eof="${idx}" ${dur > 0 ? '' : 'disabled'} title="Set End to episode duration">EOF</button>
-                        <button type="button" class="btn btn-secondary btn-xs" data-as-plus90="${idx}" title="Set End = Start + 90s">+90s</button>
-                      </div>
-                    </div>
-                  ` : ''}
-                  <div class="skip-ed-actions">
-                    <button type="button" class="btn btn-secondary btn-xs" data-as-preview="${idx}" ${Number.isFinite(item.end_time) && item.end_time > item.start_time ? '' : 'disabled'} title="Start 2s before segment and skip to end (Ctrl: 0.5s, Shift: 0.25s)">Preview</button>
-                    <button type="button" class="btn btn-secondary btn-xs" data-as-inspect="${idx}" ${vState.validStart ? '' : 'disabled'} title="Jump to start without skipping">Inspect</button>
-                    <button type="button" class="btn btn-secondary btn-xs" data-as-jump-end="${idx}" ${Number.isFinite(item.end_time) && item.end_time > item.start_time ? '' : 'disabled'} title="Jump player to end timestamp">Jump End</button>
-                    ${autoExpandSingle ? '' : `<button type="button" class="btn btn-secondary btn-xs" data-as-toggle-edit="${idx}">${expanded ? 'Done' : 'Edit'}</button>`}
-                    <button type="button" class="btn btn-secondary btn-xs skip-ed-del" data-as-del="${idx}">Delete</button>
-                  </div>
-                </div>
-              `;
-            }).join('')}
-          </div>
-          <div class="skip-ed-foot">
-            <div class="aniskip-submit-hint ${submitHintError ? 'is-error' : ''}" id="as-sub-msg">${esc(submitHintError || defaultHint)}</div>
-            <div class="skip-ed-foot-btns">
-              <button type="button" class="btn btn-primary btn-sm" id="as-sub-send" ${completeCount > 0 ? '' : 'disabled'}>${completeCount > 1 ? `Submit (${completeCount})` : 'Submit'}</button>
+
+          <div class="as-ed-foot">
+            <div class="as-ed-preview-group">
+              <button type="button" class="btn btn-secondary btn-sm" id="as-sub-preview" ${canPrev ? '' : 'disabled'} title="Plays 2s before start and skips to end (Ctrl: 0.5s, Shift: 0.25s)">Preview</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="as-sub-inspect" ${vState.validStart ? '' : 'disabled'} title="Jump to start timestamp without skipping">Inspect Start</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="as-sub-jump-end" ${canPrev ? '' : 'disabled'} title="Jump to end timestamp">Jump to End</button>
             </div>
+            <button type="button" class="btn btn-primary btn-sm" id="as-sub-send" ${vState.validComplete ? '' : 'disabled'}>Submit</button>
           </div>
+          <div class="as-ed-hint ${submitHintError ? 'is-error' : ''}" id="as-sub-msg">${esc(submitHintError || defaultHint)}</div>
         </div>
       `;
 
+      if (scrollIntoView && !isFullscreen) {
+        requestAnimationFrame(() => {
+          if (hostEl && typeof hostEl.scrollIntoView === 'function') {
+            hostEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          }
+        });
+      }
+
+      const startIn = hostEl.querySelector('#as-sub-start');
+      const endIn = hostEl.querySelector('#as-sub-end');
+      const typeSel = hostEl.querySelector('#as-sub-type');
+      const lenEl = hostEl.querySelector('#as-sub-len');
       const msgEl = hostEl.querySelector('#as-sub-msg');
+      const previewBtn = hostEl.querySelector('#as-sub-preview');
+      const inspectBtn = hostEl.querySelector('#as-sub-inspect');
+      const jumpEndBtn = hostEl.querySelector('#as-sub-jump-end');
       const sendBtn = hostEl.querySelector('#as-sub-send');
+
       const setHintError = (text) => {
         submitHintError = text || '';
-        if (!msgEl) return;
         msgEl.textContent = submitHintError || defaultHint;
         msgEl.classList.toggle('is-error', Boolean(submitHintError));
       };
 
-      const updateItemMetaDOM = (idx) => {
-        const item = draftSegments[idx];
-        if (!item) return;
-        const vState = validateDraftRange(item);
-        const lenEl = hostEl.querySelector(`[data-as-len="${idx}"]`);
-        if (lenEl) {
-          lenEl.textContent = vState.text;
-          lenEl.classList.toggle('is-error', vState.error);
-        }
-        const rangeEl = hostEl.querySelector(`[data-as-item="${idx}"] .skip-ed-times`);
-        if (rangeEl) {
-          const s = Number.isFinite(item.start_time) ? client.formatTimestamp(item.start_time, true) : '0:00.000';
-          const e = Number.isFinite(item.end_time) ? client.formatTimestamp(item.end_time, true) : '...';
-          rangeEl.textContent = `${s} – ${e}`;
-        }
-        const prevBtn = hostEl.querySelector(`[data-as-preview="${idx}"]`);
-        const inspBtn = hostEl.querySelector(`[data-as-inspect="${idx}"]`);
-        const jumpBtn = hostEl.querySelector(`[data-as-jump-end="${idx}"]`);
-        const canPrev = Number.isFinite(item.start_time) && Number.isFinite(item.end_time) && item.end_time > item.start_time;
-        if (prevBtn) prevBtn.disabled = !canPrev;
-        if (jumpBtn) jumpBtn.disabled = !canPrev;
-        if (inspBtn) inspBtn.disabled = !vState.validStart;
-        const validCount = draftSegments.filter((it) => validateDraftRange(it).validComplete).length;
-        if (sendBtn) {
-          sendBtn.disabled = validCount === 0;
-          sendBtn.textContent = validCount > 1 ? `Submit (${validCount})` : 'Submit';
-        }
-        syncDraftsToPlayer();
+      const syncUI = () => {
+        const nextState = validateDraftRange(draftSegment);
+        const canPreview = Number.isFinite(draftSegment.start_time) && Number.isFinite(draftSegment.end_time) && draftSegment.end_time > draftSegment.start_time;
+        lenEl.textContent = nextState.text;
+        lenEl.classList.toggle('is-error', nextState.error);
+        previewBtn.disabled = !canPreview;
+        jumpEndBtn.disabled = !canPreview;
+        inspectBtn.disabled = !nextState.validStart;
+        sendBtn.disabled = !nextState.validComplete;
+        syncDraftToPlayer();
       };
 
       const buttonStep = (e) => ((e.shiftKey || e.ctrlKey || e.metaKey) ? client.getWheelStep(e) : activeStep);
 
-      const nudgeItemField = (idx, field, delta) => {
-        const item = draftSegments[idx];
-        if (!item) return;
+      const nudgeField = (field, input, delta) => {
         const key = field === 'start' ? 'start_time' : 'end_time';
-        const base = Number.isFinite(item[key]) ? item[key] : player.getCurrentTime();
+        const base = Number.isFinite(draftSegment[key]) ? draftSegment[key] : player.getCurrentTime();
         const maxDur = getEpisodeDuration();
         const nextVal = Math.max(0, maxDur > 0 ? Math.min(maxDur, base + delta) : base + delta);
-        item[key] = Math.round(nextVal * 1000) / 1000;
-        const inp = hostEl.querySelector(`[data-as-in="${idx}:${field}"]`);
-        if (inp) inp.value = client.formatTimestamp(item[key], true);
+        draftSegment[key] = Math.round(nextVal * 1000) / 1000;
+        input.value = client.formatTimestamp(draftSegment[key], true);
         setHintError('');
-        updateItemMetaDOM(idx);
+        syncUI();
       };
 
-      hostEl.querySelector('#as-sub-close').addEventListener('click', () => closeSubmitSkipBar());
-      hostEl.querySelector('#as-sub-add').addEventListener('click', () => {
-        const cur = Math.round(Math.max(0, player.getCurrentTime()) * 1000) / 1000;
-        const maxDur = getEpisodeDuration();
-        const end = maxDur > 0 ? Math.min(maxDur, Math.round((cur + 90) * 1000) / 1000) : Math.round((cur + 90) * 1000) / 1000;
-        draftSegments.push({ id: `d${++draftSeq}`, type: guessSkipCategory(cur), start_time: cur, end_time: end, editing: true });
-        syncDraftsToPlayer();
-        renderSubmitPanel();
+      const bindTimeInput = (field, input) => {
+        const key = field === 'start' ? 'start_time' : 'end_time';
+        input.addEventListener('input', () => {
+          const parsed = client.parseTimestamp(input.value);
+          draftSegment[key] = Number.isFinite(parsed) ? parsed : NaN;
+          setHintError('');
+          syncUI();
+        });
+        input.addEventListener('blur', () => {
+          const parsed = client.parseTimestamp(input.value);
+          if (Number.isFinite(parsed)) {
+            draftSegment[key] = parsed;
+            input.value = client.formatTimestamp(parsed, true);
+            syncUI();
+          }
+        });
+        input.addEventListener('wheel', (e) => {
+          e.preventDefault();
+          const step = client.getWheelStep(e);
+          if (e.deltaY !== 0) nudgeField(field, input, e.deltaY < 0 ? step : -step);
+        }, { passive: false });
+        input.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') {
+            input.blur();
+            closeSubmitSkipBar();
+            return;
+          }
+          e.stopPropagation();
+          if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+            e.preventDefault();
+            const step = client.getWheelStep(e);
+            nudgeField(field, input, e.key === 'ArrowUp' ? step : -step);
+          }
+        });
+      };
+
+      bindTimeInput('start', startIn);
+      bindTimeInput('end', endIn);
+      typeSel.addEventListener('change', () => {
+        draftSegment.type = typeSel.value;
+        syncUI();
       });
 
+      hostEl.querySelector('#as-sub-close').addEventListener('click', closeSubmitSkipBar);
       hostEl.querySelectorAll('[data-as-step]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const val = Number(btn.getAttribute('data-as-step'));
@@ -6780,226 +6776,100 @@
         });
       });
 
-      hostEl.querySelectorAll('[data-as-toggle-edit]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const idx = Number(btn.getAttribute('data-as-toggle-edit'));
-          if (!draftSegments[idx]) return;
-          draftSegments[idx].editing = !draftSegments[idx].editing;
-          renderSubmitPanel();
-        });
+      hostEl.querySelector('#as-sub-start-minus').addEventListener('click', (e) => nudgeField('start', startIn, -buttonStep(e)));
+      hostEl.querySelector('#as-sub-start-plus').addEventListener('click', (e) => nudgeField('start', startIn, buttonStep(e)));
+      hostEl.querySelector('#as-sub-end-minus').addEventListener('click', (e) => nudgeField('end', endIn, -buttonStep(e)));
+      hostEl.querySelector('#as-sub-end-plus').addEventListener('click', (e) => nudgeField('end', endIn, buttonStep(e)));
+
+      hostEl.querySelector('#as-sub-start-now').addEventListener('click', () => {
+        draftSegment.start_time = Math.round(player.getCurrentTime() * 1000) / 1000;
+        startIn.value = client.formatTimestamp(draftSegment.start_time, true);
+        setHintError('');
+        syncUI();
+      });
+      hostEl.querySelector('#as-sub-start-zero').addEventListener('click', () => {
+        draftSegment.start_time = 0;
+        startIn.value = client.formatTimestamp(0, true);
+        setHintError('');
+        syncUI();
+      });
+      hostEl.querySelector('#as-sub-end-now').addEventListener('click', () => {
+        draftSegment.end_time = Math.round(player.getCurrentTime() * 1000) / 1000;
+        endIn.value = client.formatTimestamp(draftSegment.end_time, true);
+        setHintError('');
+        syncUI();
+      });
+      hostEl.querySelector('#as-sub-plus90').addEventListener('click', () => {
+        const sSec = Number.isFinite(draftSegment.start_time) ? draftSegment.start_time : player.getCurrentTime();
+        const maxDur = getEpisodeDuration();
+        draftSegment.start_time = Math.round(sSec * 1000) / 1000;
+        draftSegment.end_time = Math.round((maxDur > 0 ? Math.min(maxDur, sSec + 90) : sSec + 90) * 1000) / 1000;
+        startIn.value = client.formatTimestamp(draftSegment.start_time, true);
+        endIn.value = client.formatTimestamp(draftSegment.end_time, true);
+        setHintError('');
+        syncUI();
+      });
+      hostEl.querySelector('#as-sub-end-eof').addEventListener('click', () => {
+        const maxDur = getEpisodeDuration();
+        if (maxDur <= 0) return;
+        draftSegment.end_time = Math.round(maxDur * 1000) / 1000;
+        endIn.value = client.formatTimestamp(draftSegment.end_time, true);
+        setHintError('');
+        syncUI();
       });
 
-      hostEl.querySelectorAll('[data-as-type]').forEach((sel) => {
-        sel.addEventListener('change', () => {
-          const idx = Number(sel.getAttribute('data-as-type'));
-          if (!draftSegments[idx]) return;
-          draftSegments[idx].type = sel.value;
-          const dot = hostEl.querySelector(`[data-as-item="${idx}"] .aniskip-dot`);
-          if (dot) dot.className = `aniskip-dot ${client.getTypeMeta(sel.value).markerClass}`;
-          syncDraftsToPlayer();
-        });
+      previewBtn.addEventListener('click', (e) => {
+        setHintError('');
+        player.previewDraftSkip({ ctrlKey: e.ctrlKey || e.metaKey, shiftKey: e.shiftKey });
+      });
+      inspectBtn.addEventListener('click', () => {
+        setHintError('');
+        player.inspectDraftSkip();
+      });
+      jumpEndBtn.addEventListener('click', () => {
+        setHintError('');
+        player.previewDraftSkip({ skipToEnd: true });
       });
 
-      hostEl.querySelectorAll('[data-as-in]').forEach((inp) => {
-        const [idxStr, field] = inp.getAttribute('data-as-in').split(':');
-        const idx = Number(idxStr);
-        const key = field === 'start' ? 'start_time' : 'end_time';
-        inp.addEventListener('input', () => {
-          if (!draftSegments[idx]) return;
-          const parsed = client.parseTimestamp(inp.value);
-          draftSegments[idx][key] = Number.isFinite(parsed) ? parsed : NaN;
-          setHintError('');
-          updateItemMetaDOM(idx);
-        });
-        inp.addEventListener('blur', () => {
-          if (!draftSegments[idx]) return;
-          const parsed = client.parseTimestamp(inp.value);
-          if (Number.isFinite(parsed)) {
-            draftSegments[idx][key] = parsed;
-            inp.value = client.formatTimestamp(parsed, true);
-            updateItemMetaDOM(idx);
-          }
-        });
-        inp.addEventListener('wheel', (e) => {
-          e.preventDefault();
-          const step = client.getWheelStep(e);
-          if (e.deltaY !== 0) nudgeItemField(idx, field, e.deltaY < 0 ? step : -step);
-        }, { passive: false });
-        inp.addEventListener('keydown', (e) => {
-          if (e.key === 'Escape') {
-            inp.blur();
-            closeSubmitSkipBar();
-            return;
-          }
-          e.stopPropagation();
-          if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-            e.preventDefault();
-            const step = client.getWheelStep(e);
-            nudgeItemField(idx, field, e.key === 'ArrowUp' ? step : -step);
-          }
-        });
-      });
-
-      hostEl.querySelectorAll('[data-as-nudge]').forEach((btn) => {
-        btn.addEventListener('click', (e) => {
-          const [idxStr, field, dirStr] = btn.getAttribute('data-as-nudge').split(':');
-          nudgeItemField(Number(idxStr), field, Number(dirStr) * buttonStep(e));
-        });
-      });
-      hostEl.querySelectorAll('[data-as-zero]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const idx = Number(btn.getAttribute('data-as-zero'));
-          if (!draftSegments[idx]) return;
-          draftSegments[idx].start_time = 0;
-          const inp = hostEl.querySelector(`[data-as-in="${idx}:start"]`);
-          if (inp) inp.value = client.formatTimestamp(0, true);
-          updateItemMetaDOM(idx);
-        });
-      });
-      hostEl.querySelectorAll('[data-as-start-now]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const idx = Number(btn.getAttribute('data-as-start-now'));
-          if (!draftSegments[idx]) return;
-          draftSegments[idx].start_time = Math.round(player.getCurrentTime() * 1000) / 1000;
-          const inp = hostEl.querySelector(`[data-as-in="${idx}:start"]`);
-          if (inp) inp.value = client.formatTimestamp(draftSegments[idx].start_time, true);
-          updateItemMetaDOM(idx);
-        });
-      });
-      hostEl.querySelectorAll('[data-as-end-now]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const idx = Number(btn.getAttribute('data-as-end-now'));
-          if (!draftSegments[idx]) return;
-          draftSegments[idx].end_time = Math.round(player.getCurrentTime() * 1000) / 1000;
-          const inp = hostEl.querySelector(`[data-as-in="${idx}:end"]`);
-          if (inp) inp.value = client.formatTimestamp(draftSegments[idx].end_time, true);
-          updateItemMetaDOM(idx);
-        });
-      });
-      hostEl.querySelectorAll('[data-as-eof]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const idx = Number(btn.getAttribute('data-as-eof'));
-          const maxDur = getEpisodeDuration();
-          if (!draftSegments[idx] || maxDur <= 0) return;
-          draftSegments[idx].end_time = Math.round(maxDur * 1000) / 1000;
-          const inp = hostEl.querySelector(`[data-as-in="${idx}:end"]`);
-          if (inp) inp.value = client.formatTimestamp(draftSegments[idx].end_time, true);
-          updateItemMetaDOM(idx);
-        });
-      });
-      hostEl.querySelectorAll('[data-as-plus90]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const idx = Number(btn.getAttribute('data-as-plus90'));
-          if (!draftSegments[idx]) return;
-          const sSec = Number.isFinite(draftSegments[idx].start_time) ? draftSegments[idx].start_time : player.getCurrentTime();
-          const maxDur = getEpisodeDuration();
-          draftSegments[idx].start_time = Math.round(sSec * 1000) / 1000;
-          draftSegments[idx].end_time = Math.round((maxDur > 0 ? Math.min(maxDur, sSec + 90) : sSec + 90) * 1000) / 1000;
-          const sInp = hostEl.querySelector(`[data-as-in="${idx}:start"]`);
-          const eInp = hostEl.querySelector(`[data-as-in="${idx}:end"]`);
-          if (sInp) sInp.value = client.formatTimestamp(draftSegments[idx].start_time, true);
-          if (eInp) eInp.value = client.formatTimestamp(draftSegments[idx].end_time, true);
-          updateItemMetaDOM(idx);
-        });
-      });
-      hostEl.querySelectorAll('[data-as-preview]').forEach((btn) => {
-        btn.addEventListener('click', (e) => {
-          const idx = Number(btn.getAttribute('data-as-preview'));
-          setHintError('');
-          player.previewDraftSkip({ index: idx, ctrlKey: e.ctrlKey || e.metaKey, shiftKey: e.shiftKey });
-        });
-      });
-      hostEl.querySelectorAll('[data-as-inspect]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const idx = Number(btn.getAttribute('data-as-inspect'));
-          setHintError('');
-          player.inspectDraftSkip(idx);
-        });
-      });
-      hostEl.querySelectorAll('[data-as-jump-end]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const idx = Number(btn.getAttribute('data-as-jump-end'));
-          setHintError('');
-          player.previewDraftSkip({ index: idx, skipToEnd: true });
-        });
-      });
-      hostEl.querySelectorAll('[data-as-del]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const idx = Number(btn.getAttribute('data-as-del'));
-          draftSegments.splice(idx, 1);
-          syncDraftsToPlayer();
-          if (!draftSegments.length) closeSubmitSkipBar();
-          else renderSubmitPanel();
-        });
-      });
-
-      if (sendBtn) {
-        sendBtn.addEventListener('click', async () => {
-          setHintError('');
-          const epLen = getEpisodeDuration();
-          const ready = draftSegments.filter((it) => validateDraftRange(it).validComplete);
-          if (!ready.length) {
-            setHintError('Finish at least one valid segment before submitting.');
-            return;
-          }
-          sendBtn.disabled = true;
-          sendBtn.textContent = 'Submitting...';
+      sendBtn.addEventListener('click', async () => {
+        setHintError('');
+        const check = validateDraftRange(draftSegment);
+        if (!check.validComplete) {
+          setHintError(check.text || 'Enter valid start and end timestamps.');
+          return;
+        }
+        sendBtn.disabled = true;
+        sendBtn.textContent = 'Submitting...';
+        try {
           const curStream = currentStreams[currentStreamIdx];
-          const providerName = (curStream && (curStream.provider || curStream.server)) || 'ani-web';
-          let okCount = 0;
-          const remaining = [];
-          try {
-            for (const item of draftSegments) {
-              if (!validateDraftRange(item).validComplete) {
-                remaining.push(item);
-                continue;
-              }
-              const res = await client.submitSkipTime({
-                malId: detailMalId,
-                episode,
-                skipType: item.type,
-                providerName,
-                startTime: item.start_time,
-                endTime: item.end_time,
-                episodeLength: epLen,
-                submitterId: state.aniskip.submitterId,
-              });
-              const key = `${detailMalId}:${episode}`;
-              const existing = localSubmittedSkips.get(key) || [];
-              existing.push(res.segment);
-              localSubmittedSkips.set(key, existing);
-              okCount += 1;
-            }
-          } catch (err) {
-            setHintError((err && err.message) || 'Failed to submit segment.');
-            draftSegments = draftSegments.filter((it) => !localSubmittedSkips.get(`${detailMalId}:${episode}`)?.some((s) => Math.abs(s.start_time - it.start_time) < 0.002 && s.type === it.type));
-            if (okCount > 0) {
-              player.setSkipSegments(mergeWithSubmittedSkips(player.skipSegments));
-              apiFetch(`/api/skip/${detailMalId}/${encodeURIComponent(episode)}/invalidate`, { method: 'POST' }).catch(() => {});
-              const nextStats = Object.assign({}, state.aniskip.stats || {});
-              nextStats.submitted = (nextStats.submitted || 0) + okCount;
-              state.aniskip = Object.assign({}, state.aniskip, { stats: nextStats });
-              persistAniSkipSettings();
-            }
-            syncDraftsToPlayer();
-            renderSubmitPanel();
-            return;
-          }
-          if (okCount > 0) {
-            player.setSkipSegments(mergeWithSubmittedSkips(player.skipSegments));
-            apiFetch(`/api/skip/${detailMalId}/${encodeURIComponent(episode)}/invalidate`, { method: 'POST' }).catch(() => {});
-            const nextStats = Object.assign({}, state.aniskip.stats || {});
-            nextStats.submitted = (nextStats.submitted || 0) + okCount;
-            state.aniskip = Object.assign({}, state.aniskip, { stats: nextStats });
-            persistAniSkipSettings();
-            showToast(okCount === 1 ? 'Submitted skip segment to AniSkip' : `Submitted ${okCount} skip segments to AniSkip`);
-          }
-          draftSegments = remaining;
-          syncDraftsToPlayer();
-          if (!draftSegments.length) closeSubmitSkipBar();
-          else renderSubmitPanel();
-        });
-      }
+          const res = await client.submitSkipTime({
+            malId: detailMalId,
+            episode,
+            skipType: draftSegment.type,
+            providerName: (curStream && (curStream.provider || curStream.server)) || 'ani-web',
+            startTime: draftSegment.start_time,
+            endTime: draftSegment.end_time,
+            episodeLength: getEpisodeDuration(),
+            submitterId: state.aniskip.submitterId,
+          });
+          const key = `${detailMalId}:${episode}`;
+          const existing = localSubmittedSkips.get(key) || [];
+          existing.push(res.segment);
+          localSubmittedSkips.set(key, existing);
+          player.setSkipSegments(mergeWithSubmittedSkips(player.skipSegments));
+          apiFetch(`/api/skip/${detailMalId}/${encodeURIComponent(episode)}/invalidate`, { method: 'POST' }).catch(() => {});
+          const nextStats = Object.assign({}, state.aniskip.stats || {});
+          nextStats.submitted = (nextStats.submitted || 0) + 1;
+          state.aniskip = Object.assign({}, state.aniskip, { stats: nextStats });
+          persistAniSkipSettings();
+          showToast('Submitted skip segment to AniSkip');
+          closeSubmitSkipBar();
+        } catch (err) {
+          setHintError((err && err.message) || 'Failed to submit segment.');
+          sendBtn.disabled = false;
+          sendBtn.textContent = 'Submit';
+        }
+      });
     };
 
     const openSubmitSkipBar = (seedStartSec = null) => {
@@ -7010,24 +6880,22 @@
         return;
       }
       if (aniskipPopOpen) closeAniSkipPopover();
-      if (!draftSegments.length) {
+      if (!draftSegment) {
         const cur = Number.isFinite(Number(seedStartSec)) ? Math.max(0, Number(seedStartSec)) : player.getCurrentTime();
         const dur = getEpisodeDuration();
         const startDefault = Math.max(0, Math.round(cur * 1000) / 1000);
         const endDefault = dur > 0
           ? Math.min(dur, Math.round((startDefault + 90) * 1000) / 1000)
           : Math.round((startDefault + 90) * 1000) / 1000;
-        draftSegments.push({
-          id: `d${++draftSeq}`,
+        draftSegment = {
           type: guessSkipCategory(startDefault),
           start_time: startDefault,
           end_time: endDefault,
-          editing: true,
-        });
+        };
       }
       submitPanelOpen = true;
-      syncDraftsToPlayer();
-      renderSubmitPanel();
+      syncDraftToPlayer();
+      renderSubmitPanel({ scrollIntoView: true });
     };
 
     const renderAniSkipPopover = () => {
@@ -7350,9 +7218,9 @@
       if (appEl) appEl.removeEventListener('scroll', onAniSkipReposition);
       if (aniskipBackdropEl) aniskipBackdropEl.remove();
       if (aniskipPopEl) aniskipPopEl.remove();
-      draftSegments = [];
+      draftSegment = null;
       submitPanelOpen = false;
-      if (player && typeof player.clearDraftSkipSegments === 'function') player.clearDraftSkipSegments();
+      if (player && typeof player.clearDraftSkipSegment === 'function') player.clearDraftSkipSegment();
     });
 
     function normalizeStreamSkipIntervals(raw) {
@@ -7542,7 +7410,7 @@
       }
 
       loadSkipForCurrentEpisode(epAbort.signal);
-      closeSubmitSkipBar({ clearDrafts: true });
+      closeSubmitSkipBar();
       if (aniskipPopOpen) renderAniSkipPopover();
       await loadEpisodeStreams(epAbort.signal);
     };

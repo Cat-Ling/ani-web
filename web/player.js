@@ -36,8 +36,6 @@
     thumbDownFill: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M22 12a2 2 0 0 1-2 2h-2V2h2a2 2 0 0 1 2 2v8Zm-6.5 1.11L12 22a3.13 3.13 0 0 1-3-3.88L10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H16v10.6c0 .18-.18.35-.5.51Z"/></svg>',
     undo: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></svg>',
     scissors: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>',
-    stopSquare: '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>',
-    upload: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>',
     close: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
   };
 
@@ -396,8 +394,6 @@
           onRetryLoad: null,
           onSkipVote: null,
           onSkipEvent: null,
-          onToggleMarkSkip: null,
-          onCancelMarkSkip: null,
           onOpenSubmitSkip: null,
           getSkipVote: null,
           aniskip: null,
@@ -440,8 +436,6 @@
       this._skipTimeout = null;
       this._skipInterval = null;
       this._draftVirtualAnchor = null;
-      this._skipCreating = false;
-      this._skipDraftCount = 0;
       this._skipEditorOpen = false;
       this.aniskipSettings = this.opts.aniskip || null;
       this._canSubmitSkip = false;
@@ -672,9 +666,7 @@
               </div>
 
               <div class="ctrl-group">
-                <button type="button" class="ctrl-btn" id="p-skip-submit" hidden title="Mark skip start (;)" aria-label="Mark skip start">${ICONS.scissors}</button>
-                <button type="button" class="ctrl-btn" id="p-skip-cancel" hidden title="Cancel segment mark" aria-label="Cancel segment mark">${ICONS.close}</button>
-                <button type="button" class="ctrl-btn skip-upload-btn" id="p-skip-upload" hidden title="Review &amp; submit skips (')" aria-label="Review and submit skips">${ICONS.upload}<span class="skip-upload-count" id="p-skip-upload-count"></span></button>
+                <button type="button" class="ctrl-btn" id="p-skip-submit" hidden title="Submit skip segment (')" aria-label="Submit skip segment" aria-pressed="false">${ICONS.scissors}</button>
                 <button type="button" class="ctrl-btn" id="p-cc" title="Toggle subtitles (C)" aria-label="Subtitles">${ICONS.cc}</button>
                 <button type="button" class="ctrl-btn" id="p-settings" title="Settings" aria-label="Player settings">${ICONS.gear}</button>
                 <button type="button" class="ctrl-btn" id="p-pip" title="Picture in Picture (P)" aria-label="Picture in Picture">${ICONS.pip}</button>
@@ -720,9 +712,6 @@
         skipToastDownBtn: q('#p-skip-toast-down'),
         skipToastCloseBtn: q('#p-skip-toast-close'),
         skipSubmitBtn: q('#p-skip-submit'),
-        skipCancelBtn: q('#p-skip-cancel'),
-        skipUploadBtn: q('#p-skip-upload'),
-        skipUploadCount: q('#p-skip-upload-count'),
         skipEditorHost: q('#p-skip-editor-host'),
         controls: q('#p-controls'),
         scrub: q('#p-scrub'),
@@ -1005,20 +994,7 @@
       if (this.els.skipSubmitBtn) {
         this.els.skipSubmitBtn.addEventListener('click', (e) => {
           e.currentTarget.blur();
-          if (this.opts.onToggleMarkSkip) this.opts.onToggleMarkSkip();
-          else if (this.opts.onOpenSubmitSkip) this.opts.onOpenSubmitSkip(this.getCurrentTime());
-        });
-      }
-      if (this.els.skipCancelBtn) {
-        this.els.skipCancelBtn.addEventListener('click', (e) => {
-          e.currentTarget.blur();
-          if (this.opts.onCancelMarkSkip) this.opts.onCancelMarkSkip();
-        });
-      }
-      if (this.els.skipUploadBtn) {
-        this.els.skipUploadBtn.addEventListener('click', (e) => {
-          e.currentTarget.blur();
-          if (this.opts.onOpenSubmitSkip) this.opts.onOpenSubmitSkip();
+          if (this.opts.onOpenSubmitSkip) this.opts.onOpenSubmitSkip(this.getCurrentTime());
         });
       }
       if (this.els.skipEditorHost) {
@@ -2575,35 +2551,18 @@
       this.syncSubmitButtonVisibility();
     }
 
-    setSkipEditorState({ creating = false, draftCount = 0, editorOpen = false } = {}) {
-      this._skipCreating = Boolean(creating);
-      this._skipDraftCount = Math.max(0, Number(draftCount) || 0);
+    setSkipEditorState({ editorOpen = false } = {}) {
       this._skipEditorOpen = Boolean(editorOpen);
       this.syncSubmitButtonVisibility();
     }
 
     syncSubmitButtonVisibility() {
-      if (!this.els) return;
+      if (!this.els || !this.els.skipSubmitBtn) return;
       const hasPref = Boolean(this.aniskipSettings && this.aniskipSettings.showSubmitButton);
-      if (this.els.skipSubmitBtn) {
-        const show = Boolean(this._canSubmitSkip && (this._skipCreating || this._skipDraftCount > 0 || hasPref));
-        this.els.skipSubmitBtn.hidden = !show;
-        this.els.skipSubmitBtn.classList.toggle('is-recording', this._skipCreating);
-        this.els.skipSubmitBtn.innerHTML = this._skipCreating ? ICONS.stopSquare : ICONS.scissors;
-        const label = this._skipCreating ? 'Mark skip end (;)' : 'Mark skip start (;)';
-        this.els.skipSubmitBtn.title = label;
-        this.els.skipSubmitBtn.setAttribute('aria-label', label);
-      }
-      if (this.els.skipCancelBtn) {
-        this.els.skipCancelBtn.hidden = !(this._canSubmitSkip && this._skipCreating);
-      }
-      if (this.els.skipUploadBtn) {
-        const showUpload = Boolean(this._canSubmitSkip && this._skipDraftCount > 0);
-        this.els.skipUploadBtn.hidden = !showUpload;
-        if (this.els.skipUploadCount) {
-          this.els.skipUploadCount.textContent = showUpload ? String(this._skipDraftCount) : '';
-        }
-      }
+      const show = Boolean(this._canSubmitSkip && (this._skipEditorOpen || hasPref));
+      this.els.skipSubmitBtn.hidden = !show;
+      this.els.skipSubmitBtn.classList.toggle('is-active', this._skipEditorOpen);
+      this.els.skipSubmitBtn.setAttribute('aria-pressed', String(this._skipEditorOpen));
     }
 
     resolveSegmentAction(seg) {

@@ -8,6 +8,8 @@
   const STORAGE_KEY = 'ani_web_aniskip_v1';
   const LEGACY_AUTOSKIP_KEY = 'ani_web_autoskip';
   const MAX_VOTE_HISTORY = 500;
+  const DEFAULT_PREVIEW_TIME = 2;
+  const SKIP_BUFFER = 0.003;
   const SKIP_TYPES = ['op', 'mixed-op', 'recap', 'ed', 'mixed-ed'];
   const CATEGORY_MODES = ['auto', 'manual', 'off'];
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -298,7 +300,7 @@
     if (typeof raw === 'number') {
       return Number.isFinite(raw) && raw >= 0 ? Math.round(raw * 1000) / 1000 : NaN;
     }
-    const s = String(raw ?? '').trim();
+    const s = String(raw ?? '').trim().replace(',', '.');
     if (!s) return NaN;
     if (/^\d+(?:\.\d+)?$/.test(s)) {
       const n = Number(s);
@@ -320,18 +322,37 @@
     return Number.isFinite(total) ? Math.round(total * 1000) / 1000 : NaN;
   }
 
-  function formatTimestamp(sec) {
+  function formatTimestamp(sec, precise = false) {
     const n = Number(sec);
-    if (!Number.isFinite(n) || n < 0) return '0:00';
-    const rounded = Math.round(n * 10) / 10;
-    const whole = Math.floor(rounded);
-    const frac = Math.round((rounded - whole) * 10);
+    if (!Number.isFinite(n) || n < 0 || n > 86400 * 100) return precise ? '0:00.000' : '0:00';
+    const totalMs = Math.round(n * 1000);
+    const whole = Math.floor(totalMs / 1000);
+    const ms = totalMs % 1000;
     const h = Math.floor(whole / 3600);
     const m = Math.floor((whole % 3600) / 60);
     const s = whole % 60;
     const pad = (v) => (v < 10 ? `0${v}` : String(v));
     const base = h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
-    return frac > 0 ? `${base}.${frac}` : base;
+    if (precise) return `${base}.${String(ms).padStart(3, '0')}`;
+    if (ms === 0) return base;
+    return `${base}.${String(ms).padStart(3, '0').replace(/0+$/, '')}`;
+  }
+
+  function getPreviewSeekTime(startTime, endTime, { playbackRate = 1, ctrlKey = false, shiftKey = false, skipToEnd = false } = {}) {
+    let lead = DEFAULT_PREVIEW_TIME;
+    if (ctrlKey) lead = 0.5;
+    if (shiftKey) lead = 0.25;
+    const rate = Number.isFinite(Number(playbackRate)) && Number(playbackRate) > 0 ? Number(playbackRate) : 1;
+    if (skipToEnd || startTime <= 0.001) {
+      return Math.max(0, Number(endTime) || 0);
+    }
+    return Math.max(0, (Number(startTime) || 0) - lead * rate);
+  }
+
+  function getWheelStep({ ctrlKey = false, shiftKey = false, metaKey = false } = {}) {
+    const ctrl = Boolean(ctrlKey || metaKey);
+    if (shiftKey) return ctrl ? 1 : 0.001;
+    return ctrl ? 0.1 : 0.01;
   }
 
   function formatDurationSaved(sec) {
@@ -524,6 +545,8 @@
   const exported = {
     API_BASE,
     STORAGE_KEY,
+    DEFAULT_PREVIEW_TIME,
+    SKIP_BUFFER,
     SKIP_TYPES,
     CATEGORY_MODES,
     TYPE_META,
@@ -541,6 +564,8 @@
     mergeRemoteSettings,
     parseTimestamp,
     formatTimestamp,
+    getPreviewSeekTime,
+    getWheelStep,
     formatDurationSaved,
     voteSkipTime,
     submitSkipTime,

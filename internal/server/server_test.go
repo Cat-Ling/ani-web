@@ -443,7 +443,17 @@ func TestSkipCacheHeadersAndInvalidate(t *testing.T) {
 		t.Fatalf("miss Cache-Control = %q, want no-store", cc)
 	}
 
-	// 2. Upstream now has skip; invalidate busts cached miss immediately.
+	// 2. Invalid non-numeric episode returns 400.
+	badInv, err := http.Post(ts.URL+"/api/skip/61549/abc/invalidate", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST invalid invalidate: %v", err)
+	}
+	_ = badInv.Body.Close()
+	if badInv.StatusCode != http.StatusBadRequest {
+		t.Fatalf("POST invalid invalidate status = %d, want 400", badInv.StatusCode)
+	}
+
+	// 3. Upstream now has skip; invalidate busts cached miss immediately.
 	hasSegs.Store(true)
 	invResp, err := http.Post(ts.URL+"/api/skip/61549/12/invalidate", "application/json", nil)
 	if err != nil {

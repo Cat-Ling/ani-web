@@ -705,7 +705,8 @@ func (s *Server) handleSkipInvalidate(w http.ResponseWriter, r *http.Request) {
 	}
 	malID, err := strconv.Atoi(strings.TrimSpace(r.PathValue("malID")))
 	episode := strings.TrimSpace(r.PathValue("episode"))
-	if err != nil || malID <= 0 || episode == "" {
+	epNum, epErr := strconv.ParseFloat(episode, 64)
+	if err != nil || malID <= 0 || episode == "" || epErr != nil || math.IsNaN(epNum) || math.IsInf(epNum, 0) || epNum < 0 {
 		writeError(w, http.StatusBadRequest, "valid malID and episode are required")
 		return
 	}

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 ani-web contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-const ASSET_VER = '33';
+const ASSET_VER = '34';
 const CACHE_NAME = `ani-web-shell-v${ASSET_VER}`;
 const APP_SHELL = [
   '/index.html',

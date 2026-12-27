@@ -6,6 +6,8 @@
   'use strict';
 
   const SPEED_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+  const DRAFT_SKIP_BUFFER = 0.003;
+  const FRAME_STEP_SEC = 1001 / 24000;
 
   const ICONS = {
     play: '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7.5 4.8a1 1 0 0 1 1.52-.85l10.6 6.7a1 1 0 0 1 0 1.7l-10.6 6.7A1 1 0 0 1 7.5 18.2V4.8Z"/></svg>',
@@ -34,6 +36,8 @@
     thumbDownFill: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M22 12a2 2 0 0 1-2 2h-2V2h2a2 2 0 0 1 2 2v8Zm-6.5 1.11L12 22a3.13 3.13 0 0 1-3-3.88L10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H16v10.6c0 .18-.18.35-.5.51Z"/></svg>',
     undo: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></svg>',
     scissors: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>',
+    stopSquare: '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>',
+    upload: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>',
     close: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
   };
 
@@ -392,6 +396,8 @@
           onRetryLoad: null,
           onSkipVote: null,
           onSkipEvent: null,
+          onToggleMarkSkip: null,
+          onCancelMarkSkip: null,
           onOpenSubmitSkip: null,
           getSkipVote: null,
           aniskip: null,
@@ -430,6 +436,13 @@
       this.skipSegments = [];
       this.activeSkip = null;
       this.autoSkippedIds = new Set();
+      this.draftSkipSegments = [];
+      this._skipTimeout = null;
+      this._skipInterval = null;
+      this._draftVirtualAnchor = null;
+      this._skipCreating = false;
+      this._skipDraftCount = 0;
+      this._skipEditorOpen = false;
       this.aniskipSettings = this.opts.aniskip || null;
       this._canSubmitSkip = false;
       this._lastSkippedInfo = null;
@@ -659,7 +672,9 @@
               </div>
 
               <div class="ctrl-group">
-                <button type="button" class="ctrl-btn" id="p-skip-submit" hidden title="Submit skip segment" aria-label="Submit skip segment">${ICONS.scissors}</button>
+                <button type="button" class="ctrl-btn" id="p-skip-submit" hidden title="Mark skip start (;)" aria-label="Mark skip start">${ICONS.scissors}</button>
+                <button type="button" class="ctrl-btn" id="p-skip-cancel" hidden title="Cancel segment mark" aria-label="Cancel segment mark">${ICONS.close}</button>
+                <button type="button" class="ctrl-btn skip-upload-btn" id="p-skip-upload" hidden title="Review &amp; submit skips (')" aria-label="Review and submit skips">${ICONS.upload}<span class="skip-upload-count" id="p-skip-upload-count"></span></button>
                 <button type="button" class="ctrl-btn" id="p-cc" title="Toggle subtitles (C)" aria-label="Subtitles">${ICONS.cc}</button>
                 <button type="button" class="ctrl-btn" id="p-settings" title="Settings" aria-label="Player settings">${ICONS.gear}</button>
                 <button type="button" class="ctrl-btn" id="p-pip" title="Picture in Picture (P)" aria-label="Picture in Picture">${ICONS.pip}</button>
@@ -669,6 +684,7 @@
             </div>
           </div>
 
+          <div class="skip-editor-host" id="p-skip-editor-host" hidden></div>
           <div class="settings-backdrop" id="p-popover-backdrop" hidden></div>
           <div class="settings-popover" id="p-popover" hidden role="menu"></div>
         </div>
@@ -704,6 +720,10 @@
         skipToastDownBtn: q('#p-skip-toast-down'),
         skipToastCloseBtn: q('#p-skip-toast-close'),
         skipSubmitBtn: q('#p-skip-submit'),
+        skipCancelBtn: q('#p-skip-cancel'),
+        skipUploadBtn: q('#p-skip-upload'),
+        skipUploadCount: q('#p-skip-upload-count'),
+        skipEditorHost: q('#p-skip-editor-host'),
         controls: q('#p-controls'),
         scrub: q('#p-scrub'),
         scrubTrack: q('#p-scrub-track'),
@@ -985,7 +1005,25 @@
       if (this.els.skipSubmitBtn) {
         this.els.skipSubmitBtn.addEventListener('click', (e) => {
           e.currentTarget.blur();
-          if (this.opts.onOpenSubmitSkip) this.opts.onOpenSubmitSkip(this.getCurrentTime());
+          if (this.opts.onToggleMarkSkip) this.opts.onToggleMarkSkip();
+          else if (this.opts.onOpenSubmitSkip) this.opts.onOpenSubmitSkip(this.getCurrentTime());
+        });
+      }
+      if (this.els.skipCancelBtn) {
+        this.els.skipCancelBtn.addEventListener('click', (e) => {
+          e.currentTarget.blur();
+          if (this.opts.onCancelMarkSkip) this.opts.onCancelMarkSkip();
+        });
+      }
+      if (this.els.skipUploadBtn) {
+        this.els.skipUploadBtn.addEventListener('click', (e) => {
+          e.currentTarget.blur();
+          if (this.opts.onOpenSubmitSkip) this.opts.onOpenSubmitSkip();
+        });
+      }
+      if (this.els.skipEditorHost) {
+        ['pointerdown', 'pointerup', 'click', 'dblclick'].forEach((evName) => {
+          this.els.skipEditorHost.addEventListener(evName, (e) => e.stopPropagation());
         });
       }
 
@@ -1037,6 +1075,8 @@
         if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
         this.acquireWakeLock();
         this.syncMediaSessionPosition();
+        this.syncDraftVirtualAnchor();
+        this.scheduleDraftSkip();
         this.resetIdle();
       });
       v.addEventListener('pause', () => {
@@ -1049,9 +1089,17 @@
         this.releaseWakeLock();
         this.clearIdle();
         this.pauseSkipToastTimer();
+        this.cancelDraftSkipSchedule();
+        this._draftVirtualAnchor = null;
         this.flushProgress(true);
       });
       v.addEventListener('volumechange', () => this.updateVolumeIcon());
+      v.addEventListener('ratechange', () => {
+        if (!v.paused && !v.seeking) {
+          this.syncDraftVirtualAnchor();
+          this.scheduleDraftSkip();
+        }
+      });
 
       v.addEventListener('loadedmetadata', () => {
         if (this.desiredPlaybackRate && v.playbackRate !== this.desiredPlaybackRate) {
@@ -1084,6 +1132,10 @@
           if (!v.seeking && (typeof v.readyState !== 'number' || v.readyState >= 3)) {
             this.syncSkipToastTimer(6500);
           }
+          if (!v.seeking) {
+            this.syncDraftVirtualAnchor();
+            this.scheduleDraftSkip();
+          }
         }
         this.setBuffering(false);
         this.clearStallTimer();
@@ -1097,6 +1149,8 @@
 
       v.addEventListener('waiting', () => {
         this.pauseSkipToastTimer();
+        this.cancelDraftSkipSchedule();
+        this._draftVirtualAnchor = null;
         if (!v.paused && v.readyState < 3 && !this.offlinePaused) {
           if (this.isNearEOF(1.2)) {
             this.armEofFallback(900);
@@ -1108,6 +1162,8 @@
       });
       v.addEventListener('stalled', () => {
         this.pauseSkipToastTimer();
+        this.cancelDraftSkipSchedule();
+        this._draftVirtualAnchor = null;
         if (!v.paused && v.readyState < 3 && !this.offlinePaused) {
           if (this.isNearEOF(1.2)) {
             this.armEofFallback(900);
@@ -1119,6 +1175,8 @@
       });
       v.addEventListener('seeking', () => {
         this.pauseSkipToastTimer();
+        this.cancelDraftSkipSchedule();
+        this._draftVirtualAnchor = null;
         this.setBuffering(true);
       });
       v.addEventListener('seeked', () => {
@@ -1131,6 +1189,10 @@
         this.updateEndAutoNext();
         if (!v.paused && (typeof v.readyState !== 'number' || v.readyState >= 3)) {
           this.syncSkipToastTimer(6500);
+        }
+        if (!v.paused && !v.seeking) {
+          this.syncDraftVirtualAnchor();
+          this.scheduleDraftSkip();
         }
         this.flushProgress(true);
       });
@@ -1158,6 +1220,12 @@
         this.renderActiveSubtitle();
         this.updateSkipButton();
         this.updateEndAutoNext();
+        if (!v.paused && !v.seeking) {
+          this.syncDraftVirtualAnchor();
+          if ((this.draftSkipSegments.length || this.skipSegments.length) && !this._skipTimeout && !this._skipInterval) {
+            this.scheduleNextSkip();
+          }
+        }
         if (v.currentTime > 0.5) {
           this.sourceHasPlayed = true;
           this.inPlaceRecoveries = 0;
@@ -1180,7 +1248,11 @@
       });
 
       v.addEventListener('progress', () => this.updateBufferedUI());
-      v.addEventListener('ended', () => this.handleVideoEnded());
+      v.addEventListener('ended', () => {
+        this.cancelDraftSkipSchedule();
+        this._draftVirtualAnchor = null;
+        this.handleVideoEnded();
+      });
 
       this.els.controls.addEventListener('pointerenter', (e) => {
         if (e.pointerType !== 'mouse') return;
@@ -1218,10 +1290,18 @@
         const targetSec = frac * dur;
         const rect = this.els.scrubTrack.getBoundingClientRect();
         const px = Math.max(44, Math.min(rect.width - 44, frac * rect.width));
-        const seg = this.skipSegments.find((s) => targetSec >= s.start_time && targetSec <= s.end_time);
-        this.els.scrubTip.textContent = seg
-          ? `${fmtTime(targetSec)} · ${formatSkipType(seg.type)}`
-          : fmtTime(targetSec);
+        const draft = this.draftSkipSegments.find((d) =>
+          Number.isFinite(d.start_time) && Number.isFinite(d.end_time) &&
+          d.end_time > d.start_time && targetSec >= d.start_time && targetSec <= d.end_time,
+        );
+        if (draft) {
+          this.els.scrubTip.textContent = `${fmtTime(targetSec)} · Draft ${formatSkipType(draft.type)}`;
+        } else {
+          const seg = this.skipSegments.find((s) => targetSec >= s.start_time && targetSec <= s.end_time);
+          this.els.scrubTip.textContent = seg
+            ? `${fmtTime(targetSec)} · ${formatSkipType(seg.type)}`
+            : fmtTime(targetSec);
+        }
         this.els.scrubTip.style.left = `${px}px`;
         this.els.scrubTip.hidden = false;
       };
@@ -1524,6 +1604,8 @@
       const useNativeHls = isHlsStream && !useHls && Boolean(v.canPlayType('application/vnd.apple.mpegurl'));
 
       this.cancelAutoNext();
+      this.cancelSkipSchedule();
+      this._draftVirtualAnchor = null;
       this.isTearingDown = true;
       try {
         this.destroyHls();
@@ -2185,11 +2267,281 @@
       this.els.subLayer.innerHTML = lines.map((l) => `<div class="${bgClass}">${escHtml(l).replace(/\n/g, '<br>')}</div>`).join('');
     }
 
+    get draftSkipSegment() {
+      return this.draftSkipSegments[0] || null;
+    }
+
     setSkipSegments(segments) {
       this.skipSegments = Array.isArray(segments) ? segments : [];
       this.autoSkippedIds.clear();
       this.renderSkipMarkers();
       this.updateSkipButton();
+      this.scheduleNextSkip();
+    }
+
+    syncDraftVirtualAnchor() {
+      if (this.destroyed || !this.els || !this.els.video) {
+        this._draftVirtualAnchor = null;
+        return;
+      }
+      const v = this.els.video;
+      if (!v.paused && !v.seeking) {
+        this._draftVirtualAnchor = {
+          videoTime: Number.isFinite(v.currentTime) ? v.currentTime : 0,
+          perfNow: (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now(),
+        };
+      } else {
+        this._draftVirtualAnchor = null;
+      }
+    }
+
+    getVirtualVideoTime() {
+      const v = this.els && this.els.video;
+      const ct = (v && Number.isFinite(v.currentTime)) ? v.currentTime : 0;
+      if (v && !v.paused && !v.seeking && this._draftVirtualAnchor) {
+        const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+        const vt = this._draftVirtualAnchor.videoTime + ((now - this._draftVirtualAnchor.perfNow) * (v.playbackRate || 1)) / 1000;
+        if (vt > ct && (vt - ct) < 0.8 && ct !== 0) {
+          return vt;
+        }
+      }
+      return ct;
+    }
+
+    cancelSkipSchedule() {
+      if (this._skipTimeout !== null) {
+        clearTimeout(this._skipTimeout);
+        this._skipTimeout = null;
+      }
+      if (this._skipInterval !== null) {
+        clearInterval(this._skipInterval);
+        this._skipInterval = null;
+      }
+    }
+
+    cancelDraftSkipSchedule() {
+      this.cancelSkipSchedule();
+    }
+
+    overlapsAnyDraft(seg, padSec = 3) {
+      if (!seg || !this.draftSkipSegments.length) return false;
+      return this.draftSkipSegments.some((d) => {
+        if (!Number.isFinite(d.start_time)) return false;
+        const dEnd = Number.isFinite(d.end_time) && d.end_time > d.start_time ? d.end_time : d.start_time;
+        return seg.start_time <= dEnd + padSec && seg.end_time >= d.start_time - padSec;
+      });
+    }
+
+    setDraftSkipSegments(segments) {
+      const list = Array.isArray(segments) ? segments : [];
+      this.draftSkipSegments = list
+        .filter((seg) => seg && Number.isFinite(Number(seg.start_time)) && Number(seg.start_time) >= 0)
+        .map((seg) => {
+          const endNum = Number(seg.end_time);
+          return {
+            id: seg.id || '',
+            type: String(seg.type || 'op').toLowerCase().trim(),
+            start_time: Math.round(Number(seg.start_time) * 1000) / 1000,
+            end_time: Number.isFinite(endNum) ? Math.round(endNum * 1000) / 1000 : NaN,
+          };
+        });
+      this.renderSkipMarkers();
+      this.updateSkipButton();
+      this.scheduleNextSkip();
+    }
+
+    clearDraftSkipSegments() {
+      this.setDraftSkipSegments([]);
+    }
+
+    setDraftSkipSegment(seg) {
+      this.setDraftSkipSegments(seg ? [seg] : []);
+    }
+
+    clearDraftSkipSegment() {
+      this.clearDraftSkipSegments();
+    }
+
+    executeDraftSkip(seg) {
+      this.cancelSkipSchedule();
+      const v = this.els && this.els.video;
+      if (!v || !seg) return;
+      const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+      const target = (dur > 1 && seg.end_time >= dur) ? Math.max(0, dur - 0.001) : Math.max(0, seg.end_time);
+      this.userSeeked = true;
+      v.currentTime = target;
+      this._draftVirtualAnchor = null;
+      this.updateTimeUI();
+      const label = (typeof window !== 'undefined' && window.AniSkipClient && window.AniSkipClient.formatTimestamp)
+        ? window.AniSkipClient.formatTimestamp(target, true)
+        : fmtTime(target);
+      this.showHud(`Preview skipped → ${label}`);
+    }
+
+    scheduleNextSkip({ allowImmediate = false } = {}) {
+      this.cancelSkipSchedule();
+      if (this.destroyed || !this.els || !this.els.video) return;
+      const v = this.els.video;
+      if (v.paused || v.seeking || v.ended) return;
+      if (typeof v.readyState === 'number' && v.readyState < 3) return;
+      const cur = this.getVirtualVideoTime();
+      const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+
+      const candidates = [];
+      for (const seg of this.draftSkipSegments) {
+        if (!Number.isFinite(seg.start_time) || !Number.isFinite(seg.end_time) || seg.end_time <= seg.start_time) continue;
+        if (cur < seg.start_time || (allowImmediate && cur < seg.end_time - 0.01)) {
+          candidates.push({ isDraft: true, seg, start_time: seg.start_time, key: '' });
+        }
+      }
+      if (!this.isTransitioning && (!this.els.autoNextCard || this.els.autoNextCard.hidden)) {
+        for (const seg of this.skipSegments) {
+          if (dur > 0 && seg.start_time >= dur) continue;
+          if (this.resolveSegmentAction(seg) !== 'auto') continue;
+          if (this.overlapsAnyDraft(seg, 3)) continue;
+          const key = `${seg.skip_id || seg.type}:${seg.start_time}`;
+          if (this.autoSkippedIds.has(key)) continue;
+          if (cur < seg.start_time || (allowImmediate && cur < seg.end_time - 0.5)) {
+            candidates.push({ isDraft: false, seg, start_time: seg.start_time, key });
+          }
+        }
+      }
+      if (!candidates.length) return;
+      candidates.sort((a, b) => (a.start_time !== b.start_time ? a.start_time - b.start_time : (a.isDraft ? -1 : 1)));
+      const cand = candidates[0];
+
+      const fireCandidate = () => {
+        if (cand.isDraft) {
+          this.executeDraftSkip(cand.seg);
+        } else {
+          this.activeSkip = cand.seg;
+          this.autoSkippedIds.add(cand.key);
+          this.triggerSkip(true);
+        }
+        this.scheduleNextSkip();
+      };
+
+      const timeUntil = cand.start_time - cur;
+      if (timeUntil <= DRAFT_SKIP_BUFFER) {
+        fireCandidate();
+        return;
+      }
+      const rate = (Number.isFinite(v.playbackRate) && v.playbackRate > 0) ? v.playbackRate : 1;
+      const delayMs = (timeUntil / rate) * 1000;
+      if (delayMs > 300) {
+        this._skipTimeout = setTimeout(() => {
+          this._skipTimeout = null;
+          this.scheduleNextSkip({ allowImmediate: true });
+        }, Math.max(0, delayMs - 150));
+      } else {
+        const getNow = () => ((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now());
+        const startPerf = getNow();
+        this._skipInterval = setInterval(() => {
+          if (this.destroyed || v.paused || v.seeking || v.ended || (typeof v.readyState === 'number' && v.readyState < 3)) {
+            this.cancelSkipSchedule();
+            return;
+          }
+          const elapsedMs = getNow() - startPerf;
+          const vt = this.getVirtualVideoTime();
+          if (elapsedMs + DRAFT_SKIP_BUFFER * 1000 >= delayMs || vt + DRAFT_SKIP_BUFFER >= cand.start_time) {
+            fireCandidate();
+          }
+        }, 4);
+      }
+    }
+
+    scheduleDraftSkip(opts) {
+      this.scheduleNextSkip(opts);
+    }
+
+    previewDraftSkip({ index = null, ctrlKey = false, shiftKey = false, skipToEnd = false } = {}) {
+      const v = this.els && this.els.video;
+      let seg = null;
+      if (Number.isInteger(index) && index >= 0 && index < this.draftSkipSegments.length) {
+        seg = this.draftSkipSegments[index];
+      } else {
+        for (let i = this.draftSkipSegments.length - 1; i >= 0; i--) {
+          const d = this.draftSkipSegments[i];
+          if (Number.isFinite(d.start_time) && Number.isFinite(d.end_time) && d.end_time > d.start_time) {
+            seg = d;
+            break;
+          }
+        }
+      }
+      if (!v || !seg || !Number.isFinite(seg.start_time) || !Number.isFinite(seg.end_time) || seg.end_time <= seg.start_time) {
+        return false;
+      }
+      let target;
+      if (typeof window !== 'undefined' && window.AniSkipClient && typeof window.AniSkipClient.getPreviewSeekTime === 'function') {
+        target = window.AniSkipClient.getPreviewSeekTime(seg.start_time, seg.end_time, {
+          playbackRate: v.playbackRate || 1,
+          ctrlKey,
+          shiftKey,
+          skipToEnd,
+        });
+      } else {
+        let lead = 2;
+        if (ctrlKey) lead = 0.5;
+        if (shiftKey) lead = 0.25;
+        const rate = (Number.isFinite(v.playbackRate) && v.playbackRate > 0) ? v.playbackRate : 1;
+        target = (skipToEnd || seg.start_time <= 0.001) ? Math.max(0, seg.end_time) : Math.max(0, seg.start_time - lead * rate);
+      }
+      const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+      if (dur > 0) {
+        target = Math.max(0, Math.min(dur > 1 ? dur - 0.001 : dur, target));
+      }
+      this.cancelSkipSchedule();
+      this._draftVirtualAnchor = null;
+      this.userSeeked = true;
+      v.currentTime = target;
+      this.updateTimeUI();
+      if (skipToEnd) {
+        return true;
+      }
+      if (v.paused) {
+        const p = v.play();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      }
+      if (seg.start_time <= 0.001) {
+        const label = (typeof window !== 'undefined' && window.AniSkipClient && window.AniSkipClient.formatTimestamp)
+          ? window.AniSkipClient.formatTimestamp(target, true)
+          : fmtTime(target);
+        this.showHud(`Preview skipped → ${label}`);
+      } else if (!v.seeking && !v.paused) {
+        this.syncDraftVirtualAnchor();
+        this.scheduleNextSkip();
+      }
+      return true;
+    }
+
+    inspectDraftSkip(index = null) {
+      const v = this.els && this.els.video;
+      const seg = (Number.isInteger(index) && index >= 0 && index < this.draftSkipSegments.length)
+        ? this.draftSkipSegments[index]
+        : this.draftSkipSegments[this.draftSkipSegments.length - 1];
+      if (!v || !seg || !Number.isFinite(seg.start_time)) return false;
+      this.cancelSkipSchedule();
+      this._draftVirtualAnchor = null;
+      this.userSeeked = true;
+      const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+      const target = dur > 0 ? Math.min(dur, seg.start_time + 0.0001) : seg.start_time + 0.0001;
+      v.currentTime = target;
+      this.updateTimeUI();
+      return true;
+    }
+
+    stepFrame(dir) {
+      const v = this.els && this.els.video;
+      if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return;
+      if (!v.paused) v.pause();
+      this.userSeeked = true;
+      const next = Math.max(0, Math.min(v.duration, (v.currentTime || 0) + (dir < 0 ? -FRAME_STEP_SEC : FRAME_STEP_SEC)));
+      v.currentTime = Math.round(next * 1000) / 1000;
+      this.updateTimeUI();
+      const label = (typeof window !== 'undefined' && window.AniSkipClient && window.AniSkipClient.formatTimestamp)
+        ? window.AniSkipClient.formatTimestamp(v.currentTime, true)
+        : fmtTime(v.currentTime);
+      this.showHud(label);
     }
 
     setAutoSkip(enabled) {
@@ -2197,7 +2549,12 @@
       if (this.aniskipSettings) {
         this.aniskipSettings = Object.assign({}, this.aniskipSettings, { autoSkip: this.opts.autoSkip });
       }
-      if (this.opts.autoSkip) this.updateSkipButton();
+      if (this.opts.autoSkip) {
+        this.updateSkipButton();
+        this.scheduleNextSkip();
+      } else {
+        this.cancelSkipSchedule();
+      }
       this.showPill(`Auto-Skip: ${this.opts.autoSkip ? 'On' : 'Off'}`);
     }
 
@@ -2209,6 +2566,7 @@
       this.syncSubmitButtonVisibility();
       this.renderSkipMarkers();
       this.updateSkipButton();
+      this.scheduleNextSkip();
       this.refreshSkipVoteStates();
     }
 
@@ -2217,10 +2575,35 @@
       this.syncSubmitButtonVisibility();
     }
 
+    setSkipEditorState({ creating = false, draftCount = 0, editorOpen = false } = {}) {
+      this._skipCreating = Boolean(creating);
+      this._skipDraftCount = Math.max(0, Number(draftCount) || 0);
+      this._skipEditorOpen = Boolean(editorOpen);
+      this.syncSubmitButtonVisibility();
+    }
+
     syncSubmitButtonVisibility() {
-      if (!this.els || !this.els.skipSubmitBtn) return;
-      const show = Boolean(this._canSubmitSkip && this.aniskipSettings && this.aniskipSettings.showSubmitButton);
-      this.els.skipSubmitBtn.hidden = !show;
+      if (!this.els) return;
+      const hasPref = Boolean(this.aniskipSettings && this.aniskipSettings.showSubmitButton);
+      if (this.els.skipSubmitBtn) {
+        const show = Boolean(this._canSubmitSkip && (this._skipCreating || this._skipDraftCount > 0 || hasPref));
+        this.els.skipSubmitBtn.hidden = !show;
+        this.els.skipSubmitBtn.classList.toggle('is-recording', this._skipCreating);
+        this.els.skipSubmitBtn.innerHTML = this._skipCreating ? ICONS.stopSquare : ICONS.scissors;
+        const label = this._skipCreating ? 'Mark skip end (;)' : 'Mark skip start (;)';
+        this.els.skipSubmitBtn.title = label;
+        this.els.skipSubmitBtn.setAttribute('aria-label', label);
+      }
+      if (this.els.skipCancelBtn) {
+        this.els.skipCancelBtn.hidden = !(this._canSubmitSkip && this._skipCreating);
+      }
+      if (this.els.skipUploadBtn) {
+        const showUpload = Boolean(this._canSubmitSkip && this._skipDraftCount > 0);
+        this.els.skipUploadBtn.hidden = !showUpload;
+        if (this.els.skipUploadCount) {
+          this.els.skipUploadCount.textContent = showUpload ? String(this._skipDraftCount) : '';
+        }
+      }
     }
 
     resolveSegmentAction(seg) {
@@ -2483,27 +2866,42 @@
       if (this.destroyed || !this.els) return;
       const dur = this.els.video.duration || 0;
       const showMarkers = !this.aniskipSettings || this.aniskipSettings.showMarkers !== false;
-      if (dur <= 0 || !this.skipSegments.length || !showMarkers) {
-        this.els.scrubMarkers.innerHTML = '';
-        return;
-      }
-      this.els.scrubMarkers.innerHTML = this.skipSegments
-        .filter((seg) => this.resolveSegmentAction(seg) !== 'off')
-        .map((seg) => {
+      const typeCls = (rawType) => {
+        const norm = String(rawType || '').toLowerCase().trim();
+        return norm === 'mixed-ed' ? 'is-mixed-ed'
+          : norm === 'ed' || norm === 'outro' || norm === 'ending' ? 'is-ed'
+            : norm === 'recap' ? 'is-recap'
+              : norm === 'mixed-op' ? 'is-mixed-op'
+                : 'is-op';
+      };
+      const parts = [];
+      if (dur > 0 && showMarkers && this.skipSegments.length) {
+        for (const seg of this.skipSegments) {
+          if (this.resolveSegmentAction(seg) === 'off') continue;
           const left = Math.max(0, Math.min(100, (seg.start_time / dur) * 100));
           const width = Math.max(0.4, Math.min(100 - left, ((seg.end_time - seg.start_time) / dur) * 100));
           const norm = String(seg.type || '').toLowerCase().trim();
-          const cls = norm === 'mixed-ed' ? 'is-mixed-ed'
-            : norm === 'ed' || norm === 'outro' || norm === 'ending' ? 'is-ed'
-              : norm === 'recap' ? 'is-recap'
-                : norm === 'mixed-op' ? 'is-mixed-op'
-                  : 'is-op';
+          const cls = typeCls(norm);
           const title = norm === 'mixed-ed' ? 'Mixed Ending'
             : norm === 'mixed-op' ? 'Mixed Intro'
               : formatSkipType(seg.type);
-          return `<span class="scrub-marker ${cls}" style="left:${left}%;width:${width}%" title="${escHtml(title)}"></span>`;
-        })
-        .join('');
+          parts.push(`<span class="scrub-marker ${cls}" style="left:${left}%;width:${width}%" title="${escHtml(title)}"></span>`);
+        }
+      }
+      if (dur > 0 && this.draftSkipSegments.length) {
+        for (const draft of this.draftSkipSegments) {
+          if (!Number.isFinite(draft.start_time)) continue;
+          const left = Math.max(0, Math.min(100, (draft.start_time / dur) * 100));
+          const cls = typeCls(draft.type);
+          if (Number.isFinite(draft.end_time) && draft.end_time > draft.start_time) {
+            const width = Math.max(0.4, Math.min(100 - left, ((draft.end_time - draft.start_time) / dur) * 100));
+            parts.push(`<span class="scrub-marker is-draft ${cls}" style="left:${left}%;width:${width}%" title="${escHtml(`Draft ${formatSkipType(draft.type)}`)}"></span>`);
+          } else {
+            parts.push(`<span class="scrub-marker is-draft is-draft-point ${cls}" style="left:${left}%" title="${escHtml(`Draft ${formatSkipType(draft.type)} start`)}"></span>`);
+          }
+        }
+      }
+      this.els.scrubMarkers.innerHTML = parts.join('');
     }
 
     hideSkipToast() {
@@ -2607,7 +3005,7 @@
       this.setSkipOverlayHidden(false);
 
       const key = `${hit.skip_id || hit.type}:${hit.start_time}`;
-      if (this.resolveSegmentAction(hit) === 'auto' && !this.autoSkippedIds.has(key)) {
+      if (!this.overlapsAnyDraft(hit, 3) && this.resolveSegmentAction(hit) === 'auto' && !this.autoSkippedIds.has(key)) {
         this.autoSkippedIds.add(key);
         this.triggerSkip(true);
       }
@@ -2622,9 +3020,9 @@
       this.userSeeked = true;
       const v = this.els.video;
       const preTime = Number.isFinite(v.currentTime) ? v.currentTime : 0;
-      const target = Number.isFinite(v.duration) && v.duration > 0
-        ? Math.min(seg.end_time, Math.max(0, v.duration - 0.25))
-        : seg.end_time;
+      const target = Number.isFinite(v.duration) && v.duration > 1 && seg.end_time >= v.duration
+        ? Math.max(0, v.duration - 0.001)
+        : Math.max(0, seg.end_time);
       v.currentTime = target;
       this.setSkipOverlayHidden(true);
 
@@ -3309,6 +3707,8 @@
       clearTimeout(this.rippleTimer);
       clearTimeout(this.offlineRetryTimer);
       clearTimeout(this.skipToastTimer);
+      this.cancelDraftSkipSchedule();
+      this._draftVirtualAnchor = null;
       this.clearNativeTracks();
       this.cancelAutoNext();
       this.releaseWakeLock();

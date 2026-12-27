@@ -168,3 +168,31 @@ test('mergeRemoteSettings keeps monotonic stats and respects applyRemoteSettings
   }, { applyRemoteSettings: true });
   assert.equal(remoteNoId.submitterId, local.submitterId);
 });
+
+test('millisecond formatting, comma decimal parsing, preview lead, and wheel step helpers', () => {
+  assert.equal(AniSkipClient.parseTimestamp('1:25.342'), 85.342);
+  assert.equal(AniSkipClient.parseTimestamp('1:25,005'), 85.005);
+  assert.equal(AniSkipClient.parseTimestamp('90,125'), 90.125);
+
+  assert.equal(AniSkipClient.formatTimestamp(85, true), '1:25.000');
+  assert.equal(AniSkipClient.formatTimestamp(85.342, true), '1:25.342');
+  assert.equal(AniSkipClient.formatTimestamp(85.342, false), '1:25.342');
+  assert.equal(AniSkipClient.formatTimestamp(59.9999, true), '1:00.000');
+  assert.equal(AniSkipClient.formatTimestamp(3723.005, true), '1:02:03.005');
+  assert.equal(AniSkipClient.formatTimestamp(-1, true), '0:00.000');
+  assert.equal(AniSkipClient.formatTimestamp(1e15, true), '0:00.000');
+
+  assert.equal(AniSkipClient.getPreviewSeekTime(10, 100), 8);
+  assert.equal(AniSkipClient.getPreviewSeekTime(10, 100, { ctrlKey: true }), 9.5);
+  assert.equal(AniSkipClient.getPreviewSeekTime(10, 100, { shiftKey: true }), 9.75);
+  assert.equal(AniSkipClient.getPreviewSeekTime(10, 100, { playbackRate: 1.5 }), 7);
+  assert.equal(AniSkipClient.getPreviewSeekTime(0, 90), 90);
+  assert.equal(AniSkipClient.getPreviewSeekTime(10, 100, { skipToEnd: true }), 100);
+  assert.equal(AniSkipClient.getPreviewSeekTime(1, 100), 0);
+
+  assert.equal(AniSkipClient.getWheelStep({}), 0.01);
+  assert.equal(AniSkipClient.getWheelStep({ shiftKey: true }), 0.001);
+  assert.equal(AniSkipClient.getWheelStep({ ctrlKey: true }), 0.1);
+  assert.equal(AniSkipClient.getWheelStep({ ctrlKey: true, shiftKey: true }), 1);
+  assert.equal(AniSkipClient.getWheelStep({ metaKey: true }), 0.1);
+});

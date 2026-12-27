@@ -370,6 +370,7 @@ test('AniSkip per-category auto/manual/off, inline vote buttons, and undo toast 
 
   const v = player.els.video;
   player.els.autoNextCard.hidden = true;
+  player.els.skipToast.hidden = true;
   v.duration = 1440;
   v.paused = false;
   v.pause = () => {};
@@ -423,6 +424,7 @@ test('skip toast waits until playback finishes buffering/seeking before arming a
   const player = new context.window.AniPlayer(host, { autoSkip: true });
   const v = player.els.video;
   player.els.autoNextCard.hidden = true;
+  player.els.skipToast.hidden = true;
   v.duration = 1440;
   v.currentTime = 15;
   v.paused = false;
@@ -467,6 +469,182 @@ test('skip toast waits until playback finishes buffering/seeking before arming a
   v.dispatchEvent('playing');
   assert.equal(player._skipToastWaitingForPlay, false);
   assert.notEqual(player.skipToastTimer, null);
+
+  player.destroy();
+});
+
+test('draft skip marker, preview auto-skip, inspect, and frame stepping match SponsorBlock behavior', async () => {
+  const { context, host } = loadPlayerSandbox();
+  const aniskipSrc = fs.readFileSync(new URL('../../web/aniskip-client.js', import.meta.url), 'utf8');
+  vm.runInContext(aniskipSrc, context);
+
+  const skipEvents = [];
+  const settings = context.window.AniSkipClient.defaultSettings(null);
+  settings.autoSkip = true;
+  settings.showMarkers = false;
+
+  const player = new context.window.AniPlayer(host, {
+    autoSkip: true,
+    aniskip: settings,
+    onSkipEvent: (ev) => skipEvents.push(ev),
+  });
+
+  const v = player.els.video;
+  player.els.autoNextCard.hidden = true;
+  player.els.skipToast.hidden = true;
+  v.duration = 1440;
+  v.currentTime = 0;
+  v.playbackRate = 1;
+  v.paused = true;
+  v.seeking = false;
+  v.ended = false;
+  v.readyState = 4;
+  v.load = () => {};
+  v.pause = () => { v.paused = true; };
+  v.play = () => { v.paused = false; return Promise.resolve(); };
+
+  // Draft marker renders even when showMarkers is false.
+  player.setDraftSkipSegment({ type: 'op', start_time: 10.25, end_time: 100.5 });
+  assert.match(player.els.scrubMarkers.innerHTML, /scrub-marker is-draft is-op/);
+
+  // Existing auto-skip is suppressed while a draft segment is being edited.
+  player.setSkipSegments([
+    { skip_id: '55555555-5555-4111-8111-555555555555', type: 'op', start_time: 5, end_time: 50 },
+  ]);
+  v.currentTime = 6;
+  player.updateSkipButton();
+  assert.equal(v.currentTime, 6);
+
+  // previewDraftSkip seeks 2s before start (scaled by playbackRate), unpauses, and skips to exact end.
+  v.playbackRate = 1;
+  assert.equal(player.previewDraftSkip(), true);
+  assert.equal(v.currentTime, 8.25);
+  assert.equal(v.paused, false);
+
+  // Modifier keys tighten preview lead time.
+  assert.equal(player.previewDraftSkip({ ctrlKey: true }), true);
+  assert.equal(v.currentTime, 9.75);
+  assert.equal(player.previewDraftSkip({ shiftKey: true }), true);
+  assert.equal(v.currentTime, 10);
+
+  // skipToEnd jumps directly to end_time without unpausing.
+  v.paused = true;
+  assert.equal(player.previewDraftSkip({ skipToEnd: true }), true);
+  assert.equal(v.currentTime, 100.5);
+  assert.equal(v.paused, true);
+
+  // Start at 0:00 previews straight at end_time.
+  player.setDraftSkipSegment({ type: 'op', start_time: 0, end_time: 90.123 });
+  assert.equal(player.previewDraftSkip(), true);
+  assert.equal(v.currentTime, 90.123);
+
+  // executeDraftSkip lands on exact end_time without firing onSkipEvent or showing undo toast.
+  player.setDraftSkipSegment({ type: 'op', start_time: 10.25, end_time: 100.5 });
+  player.executeDraftSkip(player.draftSkipSegment);
+  assert.equal(v.currentTime, 100.5);
+  assert.equal(skipEvents.length, 0);
+  assert.equal(player.els.skipToast.hidden, true);
+
+  // inspectDraftSkip lands at start_time + 0.0001 and stays paused.
+  v.paused = true;
+  assert.equal(player.inspectDraftSkip(), true);
+  assert.equal(Math.abs(v.currentTime - 10.2501) < 1e-6, true);
+  assert.equal(v.paused, true);
+
+  // Playing forward from inside the draft segment does not yank to end_time.
+  v.paused = false;
+  player.scheduleDraftSkip();
+  assert.equal(v.currentTime, 10.2501);
+
+  // stepFrame pauses and moves by one 23.976fps frame (1001/24000 s).
+  v.currentTime = 20;
+  v.paused = false;
+  player.stepFrame(1);
+  assert.equal(v.paused, true);
+  assert.equal(v.currentTime, 20.042);
+  player.stepFrame(-1);
+  assert.equal(v.currentTime, 20);
+
+  // Clearing draft segment removes the draft marker.
+  player.clearDraftSkipSegment();
+  assert.equal(player.els.scrubMarkers.innerHTML, '');
+
+  player.destroy();
+});
+
+test('unified skip scheduler fires via timer, guards readyState<3, cancels on loadCurrentSource, and scopes draft suppression', async () => {
+  const { context, host } = loadPlayerSandbox();
+  const aniskipSrc = fs.readFileSync(new URL('../../web/aniskip-client.js', import.meta.url), 'utf8');
+  vm.runInContext(aniskipSrc, context);
+
+  const settings = context.window.AniSkipClient.defaultSettings(null);
+  settings.autoSkip = true;
+  const player = new context.window.AniPlayer(host, {
+    autoSkip: true,
+    aniskip: settings,
+  });
+
+  const v = player.els.video;
+  player.els.autoNextCard.hidden = true;
+  player.els.skipToast.hidden = true;
+  v.duration = 1440;
+  v.playbackRate = 1;
+  v.paused = false;
+  v.seeking = false;
+  v.ended = false;
+  v.readyState = 2; // buffering
+  v.currentTime = 9.95;
+  v.load = () => {};
+  v.pause = () => { v.paused = true; };
+  v.play = () => { v.paused = false; return Promise.resolve(); };
+  v.canPlayType = () => '';
+
+  // 1. readyState < 3 must NOT schedule or fire a premature wall-clock skip.
+  player.setDraftSkipSegments([
+    { type: 'op', start_time: 10, end_time: 90 },
+    { type: 'ed', start_time: 1300, end_time: 1390 },
+  ]);
+  assert.equal(player._skipTimeout, null);
+  assert.equal(player._skipInterval, null);
+
+  // 2. Multiple draft segments render multiple draft markers.
+  const draftMatches = player.els.scrubMarkers.innerHTML.match(/scrub-marker is-draft/g) || [];
+  assert.equal(draftMatches.length, 2);
+
+  // 3. Non-overlapping live segment is NOT suppressed while overlapping one IS.
+  assert.equal(player.overlapsAnyDraft({ type: 'op', start_time: 12, end_time: 80 }, 3), true);
+  assert.equal(player.overlapsAnyDraft({ type: 'recap', start_time: 400, end_time: 460 }, 3), false);
+
+  // 4. With readyState >= 3, scheduleNextSkip fires via 4ms interval and jumps to exact end_time.
+  v.readyState = 4;
+  v.currentTime = 9.96;
+  player.syncDraftVirtualAnchor();
+  player.scheduleNextSkip();
+  assert.notEqual(player._skipInterval, null);
+
+  await new Promise((resolve) => setTimeout(resolve, 90));
+  assert.equal(v.currentTime, 90);
+
+  // 5. loadCurrentSource cancels active skip timers.
+  v.currentTime = 1299.9;
+  player.syncDraftVirtualAnchor();
+  player.scheduleNextSkip();
+  assert.notEqual(player._skipInterval, null);
+  player.loadSources([{ proxy_url: '/ep2.mp4', hls: false, server: 'test' }], 0, 0);
+  assert.equal(player._skipTimeout, null);
+  assert.equal(player._skipInterval, null);
+
+  // 6. Live auto-skip also fires accurately via unified scheduler.
+  player.clearDraftSkipSegments();
+  v.currentTime = 399.96;
+  v.readyState = 4;
+  v.paused = false;
+  v.seeking = false;
+  player.setSkipSegments([
+    { skip_id: '77777777-7777-4111-8111-777777777777', type: 'recap', start_time: 400, end_time: 460 },
+  ]);
+  await new Promise((resolve) => setTimeout(resolve, 90));
+  assert.equal(v.currentTime, 460);
 
   player.destroy();
 });
